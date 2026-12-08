@@ -121,6 +121,15 @@ class InstanceSyncTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(sum('oktt.py' in command for command in self.commands(directory)), 1)
         self.assertTrue(result.stderr.strip())
+        self.assertNotIn('OKTT 命令', result.stdout)
+
+    def test_first_run_without_sessions_also_shows_command_guide(self):
+        self.install()
+        daily = self.run_command(['oktt', 'daily']).stdout.strip()
+        self.assertTrue(daily)
+        bare = self.run_command(['oktt']).stdout
+        self.assertLess(bare.index(daily), bare.index('OKTT 命令'))
+        self.assertIn('oktt --help', bare)
 
     def test_invalid_daily_runtime_reports_failure_after_sync(self):
         directory = self.instance('codex')

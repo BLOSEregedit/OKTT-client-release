@@ -1,8 +1,8 @@
 # OKTT 客户端
 
-OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。首版 `v0.5.9` 对应上游 `v0.5.9`。安装包内置上游发行包中的 daily 报表代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
+OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v0.5.9.post1`，基于上游 `v0.5.9`。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
 
-OKTT 新增 Codex、Claude Code 和 AGY 的额度展示、CC Switch 用量卡片，以及 One 隔离实例的 Hook 接入。运行 `oktt` 会先处理新增的 Codex 实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号跟随实际引入并验证的 TT 版本。
+OKTT 新增 Codex、Claude Code 和 AGY 的额度展示、CC Switch 用量卡片，以及 One 隔离实例的 Hook 接入。运行 `oktt` 会先处理新增的 Codex 实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号跟随实际引入并验证的 TT 版本，同一上游基线的修订使用 `.postN` 后缀。
 
 ## 安装与升级
 
@@ -25,6 +25,40 @@ wget -O oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/rele
 安装后在任意目录运行 `oktt`。如果终端找不到命令，可以直接运行 `~/.local/bin/oktt`。Codex 提示审阅新 Hook 时，在对应实例中打开 `/hooks` 确认。以后在 One 新增 Codex 实例，再运行一次 `oktt` 即可。
 
 安装包内的 `client/README.md` 包含 Claude Code、AGY 配置和 CC Switch 卡片的使用说明。卸载时运行 `python3 oktt-client.zip --uninstall`。
+
+## 命令
+
+本节对应 `v0.5.9.post1` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
+
+| 命令 | 用途 |
+| --- | --- |
+| `oktt` | 接入新增 Codex 实例，显示 daily 和命令清单 |
+| `oktt daily` | 查看每日用量与年度热力图 |
+| `oktt status` | 查看今日用量、费用、会话与当前账号额度 |
+| `oktt dashboard` | 与 `oktt status` 相同 |
+| `oktt weekly` | 查看每周用量 |
+| `oktt monthly` | 查看每月用量 |
+| `oktt sessions 20` | 查看最近 20 个会话，可替换条数 |
+| `oktt sidebar` | 打开实时侧边栏，按 `q` 退出 |
+| `oktt sidebar --once` | 打印一帧侧边栏后退出 |
+| `oktt theme` | 查看当前主题 |
+| `oktt theme list` | 列出可用主题 |
+| `oktt theme preview nord` | 预览指定主题 |
+| `oktt theme set nord` | 保存指定主题 |
+| `oktt setup` | 启用 OKTT 接入 |
+| `oktt unsetup` | 停用 OKTT 接入并恢复此前配置 |
+| `oktt --version` | 查看 OKTT 和上游 TT 版本 |
+| `oktt --help` | 查看命令及说明，也支持 `oktt -h`、`oktt help` |
+
+直接输入 `oktt`，会在 daily 报表下方显示同一份命令清单。输入 `oktt --help`、`oktt -h` 或 `oktt help` 可单独查看帮助。`oktt daily` 单独显示报表。
+
+显式执行 `oktt status` 等查询命令时，直接显示相应结果。日、周、月和会话统计沿用上游的数据读取、计价与聚合逻辑，支持原版的 `--claude`、`--codex`、`--kimi` 筛选、`--theme NAME` 临时主题，以及报表适用的 `--sort FIELD`、`--asc`、`--desc` 参数。
+
+`oktt status` 和 `oktt dashboard` 保留原版状态面板，并按当前接入配置显示 OKTT 额度。官方直登继续使用原版额度，猫头鹰入口采用成员接口的已完成结果。首次查询或快照缺失时，相应额度可能暂时省略，后台刷新后再次查询即可。
+
+`oktt setup` 启用 Codex 默认目录、当前 `CODEX_HOME` 和 One 已登记实例的 OKTT Hook，并恢复本安装登记的 Claude Code／AGY 状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
+
+主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。Claude Code／AGY 的首次配置见 [客户端指南](client/README.md)。
 
 ## 源码与许可证
 

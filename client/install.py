@@ -107,7 +107,7 @@ SOFTWARE.
 """
 
 
-FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip")
+FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py")
 
 
 def installed_manifest(target):
@@ -118,10 +118,9 @@ def installed_manifest(target):
         raise ValueError("manifest symlink refused")
     manifest = json.loads(manifest_path.read_text())
     files = {k: v for k, v in manifest.items() if k not in ("configuration", "launcher")}
-    supported = ({"oktt.py", "cc-switch.js"},
-                 (set(FILES) - {"daily_runtime.zip"}) | {"oktt"},
-                 set(FILES) | {"oktt"},
-                 set(FILES) | {"oktt", "LICENSE"})
+    previous = (set(FILES) - {"tt_setup.py"}) | {"oktt"}
+    supported = ({"oktt.py", "cc-switch.js"}, previous - {"daily_runtime.zip"},
+                 previous, previous | {"LICENSE"}, set(FILES) | {"oktt", "LICENSE"})
     if set(files) not in supported:
         raise ValueError("invalid installation manifest")
     allowed = set(files) | {"manifest.json"}
@@ -191,8 +190,9 @@ def perform_install(args):
         if manifest.get("launcher"):
             check_launcher(launcher, target)
         remove_instances(target)
-        if manifest.get("configuration"):
-            unconfigure(manifest["configuration"])
+        record = manifest.get("configuration")
+        if record and record.get("active", True):
+            unconfigure(record)
         if manifest.get("launcher") and launcher.is_symlink():
             launcher.unlink()
         shutil.rmtree(target)

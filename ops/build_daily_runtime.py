@@ -78,6 +78,25 @@ WHEELS = (
 )
 
 
+def customize_display(path, data):
+    replacements = {
+        'token_tracker/i18n.py': (
+            (b'Tips: tt sessions <N>', b'Tips: oktt sessions <N>', 2),
+            ('用法: tt theme '.encode(), '用法: oktt theme '.encode(), 1),
+            (b'Usage: tt theme ', b'Usage: oktt theme ', 1),
+        ),
+        'token_tracker/ui/sidebar.py': (
+            ('header.append("✳ tt sidebar",'.encode(),
+             'header.append("✳ oktt sidebar",'.encode(), 1),
+        ),
+    }
+    for original, replacement, count in replacements.get(path, ()):
+        if data.count(original) != count:
+            raise ValueError('upstream display text changed: ' + path)
+        data = data.replace(original, replacement)
+    return data
+
+
 def build(output):
     entries = {}
     for name, version, url, checksum in WHEELS:
@@ -95,7 +114,7 @@ def build(output):
                     continue
                 if path in entries:
                     raise ValueError('duplicate wheel path: ' + path)
-                entries[path] = wheel.read(path)
+                entries[path] = customize_display(path, wheel.read(path))
     with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         for path, data in sorted(entries.items()):
             member = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
