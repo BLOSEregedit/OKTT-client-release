@@ -22,11 +22,15 @@ class TTCommandTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.env = {
+            key: value for key, value in os.environ.items()
+            if key not in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GEMINI_CLI_HOME', 'ANTIGRAVITY_CLI_HOME', 'XDG_CONFIG_HOME')
+        }
+        self.env.update({
             'HOME': str(self.home),
             'PATH': str(self.home / '.local/bin') + os.pathsep + os.environ['PATH'],
             'LANG': 'en_US.UTF-8', 'TT_LANG': 'en', 'TERM': 'xterm-256color',
             'COLUMNS': '124', 'PYTHONDONTWRITEBYTECODE': '1',
-        }
+        })
         self.codex = self.home / '.codex'
         sessions = self.codex / 'sessions'
         sessions.mkdir(parents=True)
@@ -131,7 +135,7 @@ class TTCommandTests(unittest.TestCase):
         for flag in ('--version', '-v', '-V'):
             with self.subTest(flag=flag):
                 output = self.command(flag).stdout.lower()
-                self.assertIn('oktt 1.0.0-tt0.5.9', output)
+                self.assertIn('oktt 1.0.1-tt0.5.9', output)
                 self.assertIn('token tracker 0.5.9 by stormzhang', output)
         self.assertFalse((self.codex / 'hooks.json').exists())
 

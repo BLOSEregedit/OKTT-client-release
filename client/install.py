@@ -32,6 +32,8 @@ def write_json(path, data):
 
 def configure(prefix, cli, directory, replace=False, dry_run=False):
     path = directory / ("hooks.json" if cli == "codex" else "settings.json")
+    if path.is_symlink():
+        raise ValueError("configuration symlink refused")
     original = json.loads(path.read_text()) if path.exists() else {}
     if not isinstance(original, dict):
         raise ValueError("invalid CLI configuration")
@@ -40,27 +42,57 @@ def configure(prefix, cli, directory, replace=False, dry_run=False):
         hooks = original.setdefault("hooks", {})
         previous_exists = "Stop" in hooks
         stops = hooks.setdefault("Stop", [])
-        if stops and not replace:
-            raise ValueError("Stop hook already configured")
-        previous = copy.deepcopy(stops) if "Stop" in original.get("hooks", {}) else None
+        if not isinstance(stops, list):
+            raise ValueError("invalid existing Stop hooks")
         for group in stops:
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
                 raise ValueError("invalid existing Stop group")
-        installed = copy.deepcopy(stops) + [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]
+        handler = {"type": "command", "command": command, "timeout": 10}
+        if any(h == handler for group in stops for h in group["hooks"]):
+            return None
+        if stops and not replace:
+            raise ValueError("Stop hook already configured")
+        previous = copy.deepcopy(stops) if "Stop" in original.get("hooks", {}) else None
+        installed = copy.deepcopy(stops) + [{"hooks": [handler]}]
         hooks["Stop"] = installed
         key = "Stop"
     else:
         previous_exists = "statusLine" in original
+        installed = {"type": "command", "command": command}
+        if original.get("statusLine") == installed:
+            return None
         if "statusLine" in original and not replace:
             raise ValueError("statusLine already configured")
         previous = copy.deepcopy(original.get("statusLine"))
-        installed = {"type": "command", "command": command}
         original["statusLine"] = installed
         key = "statusLine"
     if not dry_run:
         directory.mkdir(parents=True, exist_ok=True)
         write_json(path, original)
     return {"path": str(path), "key": key, "installed": installed, "previous": previous, "previous_exists": previous_exists}
+
+
+def manifest_configurations(manifest):
+    records = []
+    if isinstance(manifest.get("configuration"), dict):
+        records.append(manifest["configuration"])
+    if isinstance(manifest.get("configurations"), list):
+        records.extend(item for item in manifest["configurations"] if isinstance(item, dict))
+    return records
+
+
+def upsert_configuration(manifest, record):
+    if record is None:
+        return False
+    records = [
+        copy.deepcopy(item)
+        for item in manifest_configurations(manifest)
+        if not (item.get("path") == record.get("path") and item.get("key") == record.get("key"))
+    ]
+    records.append(record)
+    manifest.pop("configuration", None)
+    manifest["configurations"] = records
+    return True
 
 
 def unconfigure(record):
@@ -113,7 +145,7 @@ def installed_manifest(target):
     if manifest_path.is_symlink():
         raise ValueError("manifest symlink refused")
     manifest = json.loads(manifest_path.read_text())
-    files = {k: v for k, v in manifest.items() if k not in ("configuration", "launcher")}
+    files = {k: v for k, v in manifest.items() if k not in ("configuration", "configurations", "launcher")}
     v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py"}
     v2_files = set(FILES) - {"cli_tools.py"}
     supported = (
@@ -193,9 +225,9 @@ def perform_install(args):
         if manifest.get("launcher"):
             check_launcher(launcher, target)
         remove_instances(target)
-        record = manifest.get("configuration")
-        if record and record.get("active", True):
-            unconfigure(record)
+        for record in reversed(manifest_configurations(manifest)):
+            if record.get("active", True):
+                unconfigure(record)
         if manifest.get("launcher") and launcher.is_symlink():
             launcher.unlink()
         shutil.rmtree(target)
@@ -204,52 +236,68 @@ def perform_install(args):
     if managed_launcher:
         check_launcher(launcher, target)
     if target.exists():
-        if not managed_launcher or args.configure:
+        if not managed_launcher and not args.configure:
             raise ValueError("installation already exists")
         manifest = installed_manifest(target)
-        contents = {name: Path(__file__).with_name(name).read_bytes() for name in FILES}
-        contents["LICENSE"] = OKTT_LICENSE.encode()
-        contents["oktt"] = launch_command(target)
-        replacement = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
-        for key in ("configuration",):
-            if key in manifest:
-                replacement[key] = manifest[key]
-        replacement["launcher"] = str(launcher)
-        # Stage the entire replacement before moving the previous owned installation.
-        staged = Path(tempfile.mkdtemp(prefix=".oktt-upgrade-", dir=target.parent))
-        backup = staged.with_name(staged.name + "-previous")
-        try:
-            for name, data in contents.items():
-                (staged / name).write_bytes(data)
-            (staged / "oktt").chmod(0o700)
-            for name in ("instances.json",):
-                if (target / name).exists():
-                    shutil.copy2(target / name, staged / name)
-            write_json(staged / "manifest.json", replacement)
-            target.rename(backup)
+        config_home = None
+        if args.configure:
+            if args.config_home is None:
+                raise ValueError("explicit --config-home required")
+            config_home = args.config_home.resolve()
+            configure(target, args.configure, config_home, args.replace_existing, dry_run=True)
+        upgraded = False
+        if managed_launcher:
+            contents = {name: Path(__file__).with_name(name).read_bytes() for name in FILES}
+            contents["LICENSE"] = OKTT_LICENSE.encode()
+            contents["oktt"] = launch_command(target)
+            replacement = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
+            needs_upgrade = any(manifest.get(name) != digest for name, digest in replacement.items()) or manifest.get("launcher") != str(launcher)
+            if needs_upgrade:
+                for key in ("configuration", "configurations"):
+                    if key in manifest:
+                        replacement[key] = manifest[key]
+                replacement["launcher"] = str(launcher)
+                # Stage the entire replacement before moving the previous owned installation.
+                staged = Path(tempfile.mkdtemp(prefix=".oktt-upgrade-", dir=target.parent))
+                backup = staged.with_name(staged.name + "-previous")
+                try:
+                    for name, data in contents.items():
+                        (staged / name).write_bytes(data)
+                    (staged / "oktt").chmod(0o700)
+                    for name in ("instances.json",):
+                        if (target / name).exists():
+                            shutil.copy2(target / name, staged / name)
+                    write_json(staged / "manifest.json", replacement)
+                    target.rename(backup)
+                    try:
+                        staged.rename(target)
+                    except OSError:
+                        backup.rename(target)
+                        raise
+                    shutil.rmtree(backup)
+                finally:
+                    if staged.exists():
+                        shutil.rmtree(staged)
+                manifest = replacement
+                upgraded = True
+            launcher.parent.mkdir(parents=True, exist_ok=True)
+            if not launcher.is_symlink():
+                launcher.symlink_to(target / "oktt")
+        if args.configure:
+            record = configure(target, args.configure, config_home, args.replace_existing)
             try:
-                staged.rename(target)
-            except OSError:
-                backup.rename(target)
+                if upsert_configuration(manifest, record):
+                    write_json(target / "manifest.json", manifest)
+            except BaseException:
+                if record is not None:
+                    unconfigure(record)
                 raise
-            shutil.rmtree(backup)
-        finally:
-            if staged.exists():
-                shutil.rmtree(staged)
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        if not launcher.is_symlink():
-            launcher.symlink_to(target / "oktt")
-        print("OKTT updated. Run oktt to enable new instances.")
+            print(f"OKTT configured {args.configure} at {config_home}.")
+        elif upgraded or managed_launcher:
+            print("OKTT updated. Run oktt to enable new instances.")
         return
     if args.configure and args.config_home is None:
         raise ValueError("explicit --config-home required")
-    if args.configure:
-        config = args.config_home / ("hooks.json" if args.configure == "codex" else "settings.json")
-        current = json.loads(config.read_text()) if config.exists() else {}
-        if config.is_symlink() or not isinstance(current, dict):
-            raise ValueError("invalid CLI configuration")
-        if not args.replace_existing and ((args.configure == "codex" and current.get("hooks", {}).get("Stop")) or (args.configure != "codex" and "statusLine" in current)):
-            raise ValueError("existing CLI handler")
     if args.configure:
         configure(target, args.configure, args.config_home.resolve(), args.replace_existing, dry_run=True)
     contents = {name: Path(__file__).with_name(name).read_bytes() for name in FILES}
@@ -267,12 +315,12 @@ def perform_install(args):
         if managed_launcher:
             manifest["launcher"] = str(launcher)
         if args.configure:
-            manifest["configuration"] = configure(target, args.configure, args.config_home.resolve(), args.replace_existing)
+            upsert_configuration(manifest, configure(target, args.configure, args.config_home.resolve(), args.replace_existing))
         with open(target / "manifest.json", "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             json.dump(manifest, stream)
     except (OSError, ValueError, TypeError, KeyError):
-        if manifest.get("configuration"):
-            unconfigure(manifest["configuration"])
+        for record in reversed(manifest_configurations(manifest)):
+            unconfigure(record)
         shutil.rmtree(target)
         raise
 

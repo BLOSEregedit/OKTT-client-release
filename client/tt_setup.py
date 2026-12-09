@@ -18,36 +18,49 @@ def configuration_value(record):
     return container.get(record['key'])
 
 
+def _manifest_records(manifest):
+    records = []
+    if isinstance(manifest.get('configuration'), dict):
+        records.append(manifest['configuration'])
+    if isinstance(manifest.get('configurations'), list):
+        records.extend(item for item in manifest['configurations'] if isinstance(item, dict))
+    return records
+
+
 def restore_explicit(prefix, manifest):
-    record = manifest.get('configuration')
-    if not record or record.get('active') is False:
+    records = [record for record in _manifest_records(manifest) if record.get('active') is not False]
+    if not records:
         return
     from install import unconfigure
-    expected = record.get('previous') if record.get('previous_exists') else None
-    if configuration_value(record) != expected:
-        unconfigure(record)
-    record['active'] = False
+    for record in reversed(records):
+        expected = record.get('previous') if record.get('previous_exists') else None
+        if configuration_value(record) != expected:
+            unconfigure(record)
+        record['active'] = False
     write_json(prefix / 'manifest.json', manifest)
 
 
 def enable_explicit(prefix, manifest):
-    record = manifest.get('configuration')
-    if not record or record.get('active') is not False:
+    records = [record for record in _manifest_records(manifest) if record.get('active') is False]
+    if not records:
         return
-    expected = record.get('previous') if record.get('previous_exists') else None
-    current = configuration_value(record)
-    if current == record['installed']:
+    pending = []
+    for record in records:
+        expected = record.get('previous') if record.get('previous_exists') else None
+        current = configuration_value(record)
+        if current == record['installed']:
+            record['active'] = True
+        elif current == expected:
+            pending.append(record)
+        else:
+            raise ValueError('原状态栏配置已更改，请先核对后重新配置。')
+    for record in pending:
+        path = Path(record['path'])
+        value = json.loads(path.read_text()) if path.exists() else {}
+        container = value.setdefault('hooks', {}) if record['key'] == 'Stop' else value
+        container[record['key']] = record['installed']
+        write_json(path, value)
         record['active'] = True
-        write_json(prefix / 'manifest.json', manifest)
-        return
-    if current != expected:
-        raise ValueError('原状态栏配置已更改，请先核对后重新配置。')
-    path = Path(record['path'])
-    value = json.loads(path.read_text()) if path.exists() else {}
-    container = value.setdefault('hooks', {}) if record['key'] == 'Stop' else value
-    container[record['key']] = record['installed']
-    write_json(path, value)
-    record['active'] = True
     write_json(prefix / 'manifest.json', manifest)
 
 

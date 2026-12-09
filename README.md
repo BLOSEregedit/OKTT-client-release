@@ -1,8 +1,8 @@
 # OKTT 客户端
 
-OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.0.0-tt0.5.9`，基于上游 `v0.5.9`。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
+OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.0.1-tt0.5.9`，基于上游 `v0.5.9`。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
 
-OKTT 新增 Codex（含新版真彩支持）、Claude Code 和 AGY 的独立状态栏与额度展示、CC Switch 用量卡片、One 隔离实例接入，以及 `oktt cli` 主流 AI CLI 检测升级与全局规则软链同步。运行 `oktt` 会先处理新增的 Codex 实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号采用 `X.Y.Z-tt<基线版本>` 规则，前半段随 OKTT 自有功能独立演进，后半段绑定实际采用并通过验证的 TT 基线版本。
+OKTT 新增 Codex（含新版真彩支持）、Claude Code 和 AGY 的独立状态栏与额度展示、CC Switch 用量卡片、三端及隔离实例自动接入，以及 `oktt cli` 主流 AI CLI 检测升级与全局规则软链同步。运行 `oktt` 会先自动发现并接入 Codex、Claude Code 和 AGY 新实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号采用 `X.Y.Z-tt<基线版本>` 规则，前半段随 OKTT 自有功能独立演进，后半段绑定实际采用并通过验证的 TT 基线版本。
 
 ## 安装与升级
 
@@ -22,17 +22,17 @@ wget -O oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/rele
 
 ## 使用
 
-安装后在任意目录运行 `oktt`。如果终端找不到命令，可以直接运行 `~/.local/bin/oktt`。Codex 提示审阅新 Hook 时，在对应实例中打开 `/hooks` 确认。以后在 One 新增 Codex 实例，再运行一次 `oktt` 即可。
+安装后在任意目录运行 `oktt`，即可自动为 Codex、Claude Code 和 AGY（含默认、环境变量、One 与 `~/.agy-ok` 等隔离目录）接入 OKTT；已有第三方 `statusLine` 会保留不覆盖。如果终端找不到命令，可以直接运行 `~/.local/bin/oktt`。Codex 提示审阅新 Hook 时，在对应实例中打开 `/hooks` 确认。以后新增实例，再运行一次 `oktt` 即可。
 
-安装包内的 `client/README.md` 包含 Claude Code、AGY 配置和 CC Switch 卡片的使用说明。卸载时运行 `python3 oktt-client.zip --uninstall`。
+安装包内的 `client/README.md` 包含非默认目录指定、覆盖已有 `statusLine` 和 CC Switch 卡片的使用说明。卸载时运行 `python3 oktt-client.zip --uninstall`。
 
 ## 命令
 
-本节对应 `v1.0.0-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
+本节对应 `v1.0.1-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
 
 | 命令 | 用途 |
 | --- | --- |
-| `oktt` | 接入新增 Codex 实例，显示 daily 和命令清单 |
+| `oktt` | 自动接入 Codex、Claude Code 与 AGY 实例，显示 daily 和命令清单 |
 | `oktt daily` | 查看每日用量与年度热力图 |
 | `oktt status` | 查看今日用量、费用、会话与当前账号额度 |
 | `oktt dashboard` | 与 `oktt status` 相同 |
@@ -57,9 +57,9 @@ wget -O oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/rele
 
 `oktt status` 和 `oktt dashboard` 保留原版状态面板，并按当前接入配置显示 OKTT 额度。官方直登继续使用原版额度，猫头鹰入口采用成员接口的已完成结果。首次查询或快照缺失时，相应额度可能暂时省略，后台刷新后再次查询即可。
 
-`oktt setup` 启用 Codex 默认目录、当前 `CODEX_HOME` 和 One 已登记实例的 OKTT Hook，并恢复本安装登记的 Claude Code／AGY 状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
+`oktt setup` 启用 Codex、Claude Code 和 AGY 的默认、环境变量、One 登记与隔离目录接入，并恢复本安装显式登记的状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
 
-主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。Claude Code／AGY 的首次配置见 [客户端指南](client/README.md)。
+主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。指定非默认目录或覆盖已有配置的方法见 [客户端指南](client/README.md)。
 
 ## 源码与许可证
 

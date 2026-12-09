@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.0.0-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、One 实例接入、CC Switch 卡片及 `oktt cli` 工具管理。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.0.1-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片及 `oktt cli` 工具管理。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -20,7 +20,7 @@ python3 oktt-client.zip
 oktt
 ```
 
-命令先检查默认 Codex 目录、当前的 `CODEX_HOME` 和 One 登记的 Codex 实例，给新实例接入 OKTT，随后显示 TT 的 daily 用量报表。即使没有新增实例，也会显示报表。程序保留原版 TT、One 和其他业务 Hook，跳过已接入或已手动移除 OKTT Hook 的实例。Codex 提示审阅时，在对应实例中打开 `/hooks` 确认。
+命令先扫描 Codex（默认 `~/.codex`、`$CODEX_HOME`、One 账号与 `~/.codex-*`）、Claude Code（默认 `~/.claude`、`$CLAUDE_CONFIG_DIR`、One 账号与 `~/.claude-*`）以及 AGY（`~/.gemini/antigravity-cli`、`$GEMINI_CLI_HOME`／`$ANTIGRAVITY_CLI_HOME`、One 账号与 `~/.agy-*`／`~/.gemini-*`），为尚未配置状态栏的新实例自动接入 OKTT，随后显示 TT 的 daily 用量报表。即使没有新增实例，也会显示报表。Codex 会保留原版 TT、One 和其他业务 Hook；Claude Code 与 AGY 若已存在第三方 `statusLine`，默认跳过不覆盖，同时跳过已接入或已手动移除 OKTT 的实例。Codex 提示审阅时，在对应实例中打开 `/hooks` 确认。
 
 安装包自带 TT 0.5.9 的报表组件，无需另装 TT。daily 沿用原版的主题、统计口径和热力图。Codex 用量来自当前 `CODEX_HOME`（默认 `~/.codex`）；One 的实例清单用于接入 Hook。要单独查看某个 Codex 实例的数据，可以在该实例的环境里运行 `oktt`。
 
@@ -30,7 +30,7 @@ oktt
 
 | 命令 | 用途 |
 | --- | --- |
-| `oktt` | 接入新增 Codex 实例，显示 daily 和命令清单 |
+| `oktt` | 自动接入 Codex、Claude Code 与 AGY 实例，显示 daily 和命令清单 |
 | `oktt daily` | 查看每日用量与年度热力图 |
 | `oktt status` | 查看今日用量、费用、会话与当前账号额度 |
 | `oktt dashboard` | 与 `oktt status` 相同 |
@@ -55,11 +55,11 @@ oktt
 
 `oktt status` 和 `oktt dashboard` 保留原版状态面板，并按当前接入配置显示 OKTT 额度。官方直登继续使用原版额度，猫头鹰入口采用成员接口的已完成结果。首次查询或快照缺失时，相应额度可能暂时省略，后台刷新后再次查询即可。
 
-`oktt setup` 启用 Codex 默认目录、当前 `CODEX_HOME` 和 One 已登记实例的 OKTT Hook，并恢复本安装登记的 Claude Code／AGY 状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
+`oktt setup` 启用 Codex、Claude Code 和 AGY 的默认、环境变量、One 登记与隔离实例目录接入，并恢复本安装显式登记的状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
 
 `oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，未安装优先确保 `curl` 后走官方脚本（无 `curl`/`wget` 脚本如 `dsh` 或失败项在末尾输出官方安装指引）；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件软链至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建软链），校验有效后自动删除本次临时备份。
 
-主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。Claude Code／AGY 的首次配置见下文手动配置说明。
+主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。如需单独指定非默认目录或覆盖已有 `statusLine`，见下文手动配置说明。
 
 ## 源码安装与手动配置
 
@@ -69,7 +69,7 @@ oktt
 python3 client/install.py
 ```
 
-Claude 和 AGY 状态栏命令分别使用 `python3 ~/.local/share/oktt/oktt.py --cli claude` 和 `python3 ~/.local/share/oktt/oktt.py --cli agy`。显式安装并配置时，使用 `python3 client/install.py --prefix <新目录> --configure codex --config-home <Codex 配置目录>`。Claude 和 AGY 分别替换为 `--configure claude`、`--configure agy` 并指定对应配置目录。已有 Stop Hook 或 statusLine 时默认拒绝接管。显式追加 `--replace-existing` 可接管 Claude／AGY 的单个 statusLine；Codex 会保留原有 TT 和其他业务 Stop Hook，两个产品独立并存显示。原设置保存在权限为 600 的本地安装清单，卸载时恢复原字段。卸载会撤销本安装登记的配置字段，保留其他设置。
+Claude 和 AGY 状态栏命令分别使用 `python3 ~/.local/share/oktt/oktt.py --cli claude` 和 `python3 ~/.local/share/oktt/oktt.py --cli agy`。如需为指定目录手动或覆盖配置，无论是否已安装 OKTT，均可运行 `python3 ~/.local/share/oktt/install.py --configure claude --config-home <配置目录>`（也可换为 `--configure agy`、`--configure codex`，或通过源码 `python3 client/install.py`／`--prefix <目录>` 执行）。已有 Stop Hook 或 statusLine 时默认拒绝接管；显式追加 `--replace-existing` 可接管并记录原值。Codex 会保留原有 TT 和其他业务 Stop Hook，两个产品独立并存显示。原设置保存在权限为 600 的本地安装清单，卸载时逐项恢复原字段并保留其他设置。
 
 Codex Stop Hook 使用 `python3 ~/.local/share/oktt/oktt.py --cli codex`。OKTT 基于随包内置的 TT 运行时独立渲染项目、Git、Total、Cost、Model、上下文与 OKTT 额度，不依赖也不调用外部 TT 脚本。Codex 新增 Hook 首次启动后需要在 `/hooks` 中审阅并信任该确切命令，CLI 自身的信任确认无法由安装器跳过。
 

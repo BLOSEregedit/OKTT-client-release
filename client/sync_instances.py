@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Token Tracker commands and synchronize Codex hooks for OKTT."""
+"""Run Token Tracker commands and synchronize CLI hooks and status lines for OKTT."""
 import copy
 import fcntl
 import hashlib
@@ -39,34 +39,131 @@ def instance_lock(prefix):
         os.close(fd)
 
 
-def discover_instances():
-    home = Path.home()
-    selected = os.environ.get('CODEX_HOME') or str(home / '.codex')
-    if not Path(selected).expanduser().is_absolute():
-        raise ValueError('CODEX_HOME must be absolute')
-    candidates = [(selected, 'Codex')]
-    settings = home / 'Library/Application Support/One/settings.json'
-    if settings.exists():
+def _sanitize_label(label):
+    return ''.join(c for c in str(label) if c.isprintable())[:80]
+
+
+def _load_one_accounts(home):
+    accounts = []
+    for settings in (
+        home / 'Library/Application Support/One/settings.json',
+        home / '.config/One/settings.json',
+    ):
+        if not settings.exists():
+            continue
         value = json.loads(settings.read_text())
         if not isinstance(value, dict):
             raise ValueError('invalid One settings')
-        accounts = value.get('agent_accounts', [])
-        if not isinstance(accounts, list):
+        items = value.get('agent_accounts', [])
+        if not isinstance(items, list):
             raise ValueError('invalid One accounts')
-        for account in accounts:
-            if not isinstance(account, dict) or account.get('agent_kind') != 'codex':
-                continue
-            directory = account.get('config_dir')
-            if isinstance(directory, str) and Path(directory).expanduser().is_absolute():
-                label = account.get('command_alias') or Path(directory).name
-                candidates.append((directory, label))
-    # The default directory remains discoverable with an environment override.
-    candidates.append((str(home / '.codex'), 'Codex'))
-    result = {}
-    for directory, label in candidates:
-        path = Path(directory).expanduser().resolve()
-        if path.is_dir():
-            result[str(path)] = ''.join(c for c in str(label) if c.isprintable())[:80]
+        for account in items:
+            if isinstance(account, dict):
+                accounts.append(account)
+    return accounts
+
+
+def _resolve_claude_config_dir(candidate):
+    if not candidate.is_dir():
+        return None
+    nested = candidate / '.claude'
+    if nested.is_dir() and not (candidate / 'settings.json').is_file() and not (candidate / 'CLAUDE.md').exists():
+        return nested.resolve()
+    return candidate.resolve()
+
+
+def _resolve_agy_config_dir(candidate):
+    if not candidate.is_dir():
+        return None
+    nested_home = candidate / '.gemini' / 'antigravity-cli'
+    if nested_home.is_dir():
+        return nested_home.resolve()
+    nested_cli = candidate / 'antigravity-cli'
+    if nested_cli.is_dir():
+        return nested_cli.resolve()
+    if candidate.name == 'antigravity-cli' or (candidate / 'settings.json').is_file():
+        return candidate.resolve()
+    return None
+
+
+def _iter_isolated_dirs(home, prefixes):
+    entries = []
+    try:
+        items = sorted(home.iterdir())
+    except OSError:
+        return entries
+    for entry in items:
+        if any(entry.name.startswith(prefix) for prefix in prefixes) and not entry.is_symlink() and entry.is_dir():
+            entries.append((str(entry), entry.name.lstrip('.')))
+    return entries
+
+
+def discover_instances():
+    home = Path.home()
+    codex_env = os.environ.get('CODEX_HOME') or str(home / '.codex')
+    if not Path(codex_env).expanduser().is_absolute():
+        raise ValueError('CODEX_HOME must be absolute')
+    candidates = [('codex', codex_env, 'Codex')]
+
+    claude_env = os.environ.get('CLAUDE_CONFIG_DIR')
+    if claude_env:
+        if not Path(claude_env).expanduser().is_absolute():
+            raise ValueError('CLAUDE_CONFIG_DIR must be absolute')
+        candidates.append(('claude', claude_env, 'Claude'))
+
+    for env_key in ('GEMINI_CLI_HOME', 'ANTIGRAVITY_CLI_HOME'):
+        agy_env = os.environ.get(env_key)
+        if agy_env:
+            if not Path(agy_env).expanduser().is_absolute():
+                raise ValueError(f'{env_key} must be absolute')
+            candidates.append(('agy', agy_env, 'AGY'))
+
+    kind_map = {
+        'codex': 'codex',
+        'claude': 'claude',
+        'claude-code': 'claude',
+        'agy': 'agy',
+        'antigravity': 'agy',
+        'gemini': 'agy',
+    }
+    for account in _load_one_accounts(home):
+        cli_kind = kind_map.get(str(account.get('agent_kind') or '').lower())
+        if not cli_kind:
+            continue
+        directory = account.get('config_dir')
+        if isinstance(directory, str) and Path(directory).expanduser().is_absolute():
+            label = account.get('command_alias') or Path(directory).name
+            candidates.append((cli_kind, directory, label))
+
+    # The default directories remain discoverable with an environment override.
+    candidates.append(('codex', str(home / '.codex'), 'Codex'))
+    for directory, label in _iter_isolated_dirs(home, ('.codex-',)):
+        candidates.append(('codex', directory, label))
+
+    candidates.append(('claude', str(home / '.claude'), 'Claude'))
+    for directory, label in _iter_isolated_dirs(home, ('.claude-',)):
+        candidates.append(('claude', directory, label))
+
+    candidates.append(('agy', str(home / '.gemini/antigravity-cli'), 'AGY'))
+    for directory, label in _iter_isolated_dirs(home, ('.agy-', '.gemini-')):
+        candidates.append(('agy', directory, label))
+
+    resolvers = {
+        'codex': lambda p: p.resolve() if p.is_dir() else None,
+        'claude': _resolve_claude_config_dir,
+        'agy': _resolve_agy_config_dir,
+    }
+    result = []
+    seen = set()
+    for cli_kind, directory, label in candidates:
+        path = resolvers[cli_kind](Path(directory).expanduser())
+        if path is None:
+            continue
+        key = (cli_kind, str(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append((cli_kind, str(path), _sanitize_label(label)))
     return result
 
 
@@ -86,6 +183,19 @@ def read_hooks(path):
             if not isinstance(handler, dict) or not isinstance(handler.get('command', ''), str):
                 raise ValueError('invalid Stop command')
     return data, stops
+
+
+def read_settings(path):
+    if path.is_symlink():
+        raise ValueError('configuration symlink refused')
+    data = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError('invalid settings')
+    return data
+
+
+def statusline_digest(value, exists):
+    return hashlib.sha256(json.dumps({'exists': exists, 'value': value}, sort_keys=True).encode()).hexdigest()
 
 
 def digest(stops):
@@ -132,6 +242,121 @@ def load_state(prefix):
     return state
 
 
+def _sync_codex_instance(prefix, state, directory, label):
+    path = Path(directory) / 'hooks.json'
+    try:
+        data, stops = read_hooks(path)
+        record = state['records'].get(directory)
+        if record:
+            own = record['handler']
+            present = any(h == own for g in stops for h in g['hooks'])
+            if record.get('disabled'):
+                print(f'{label} 已停用，跳过。')
+                return 0
+            if present:
+                if record.get('pending'):
+                    record['pending'] = False
+                    write_json(prefix / 'instances.json', state)
+                return 0
+            if not record.get('pending') or digest(stops) != record['previous_hash']:
+                record['disabled'] = True
+                write_json(prefix / 'instances.json', state)
+                print(f'{label} 的 Hook 已更改或移除，跳过。')
+                return 0
+        else:
+            command = shlex.join([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'])
+            handler = {'type': 'command', 'command': command, 'timeout': 10}
+            if any(h == handler for g in stops for h in g['hooks']):
+                return 0
+            # An unmanaged OKTT hook must not be duplicated or adopted.
+            if any('oktt.py' in h.get('command', '') for g in stops for h in g['hooks']):
+                print(f'{label} 已有其他 OKTT 配置，跳过。')
+                return 0
+            installed = stops + [{'hooks': [handler]}]
+            record = {'path': str(path), 'removed': [], 'previous_hash': digest(stops),
+                      'previous_exists': 'Stop' in data.get('hooks', {}),
+                      'installed_hash': digest(installed), 'handler': handler, 'pending': True}
+            state['records'][directory] = record
+            # Persist recovery information before touching the agent config.
+            write_json(prefix / 'instances.json', state)
+        current, current_stops = read_hooks(path)
+        if current != data:
+            print(f'{label} 配置正在变化，请重跑 oktt。', file=sys.stderr)
+            return 1
+        current.setdefault('hooks', {})['Stop'] = current_stops + [{'hooks': [record['handler']]}]
+        write_json(path, current)
+        record['pending'] = False
+        write_json(prefix / 'instances.json', state)
+        print(f'已启用 {label}。')
+    except (OSError, ValueError, KeyError, TypeError):
+        print(f'{label} 配置无法处理，请检查配置后重跑 oktt。', file=sys.stderr)
+        return 1
+    return 0
+
+
+def _sync_statusline_instance(prefix, state, cli, directory, label):
+    record_key = f'{cli}:{directory}'
+    path = Path(directory) / 'settings.json'
+    try:
+        data = read_settings(path)
+        record = state['records'].get(record_key)
+        if record:
+            own = record['installed']
+            current_sl = data.get('statusLine')
+            present = current_sl == own
+            if record.get('disabled'):
+                print(f'{label} 已停用，跳过。')
+                return 0
+            if present:
+                if record.get('pending'):
+                    record['pending'] = False
+                    write_json(prefix / 'instances.json', state)
+                return 0
+            if not record.get('pending') or statusline_digest(current_sl, 'statusLine' in data) != record['previous_hash']:
+                record['disabled'] = True
+                write_json(prefix / 'instances.json', state)
+                print(f'{label} 的 statusLine 已更改或移除，跳过。')
+                return 0
+        else:
+            command = shlex.join([sys.executable, str(prefix / 'oktt.py'), '--cli', cli])
+            handler = {'type': 'command', 'command': command}
+            if 'statusLine' in data:
+                existing = data.get('statusLine')
+                if existing == handler:
+                    return 0
+                if isinstance(existing, dict) and 'oktt.py' in str(existing.get('command', '')):
+                    print(f'{label} 已有其他 OKTT 配置，跳过。')
+                    return 0
+                print(f'{label} 已有其他 statusLine 配置，跳过。')
+                return 0
+            record = {
+                'cli': cli,
+                'key': 'statusLine',
+                'path': str(path),
+                'previous_exists': False,
+                'previous': None,
+                'previous_hash': statusline_digest(None, False),
+                'installed': handler,
+                'pending': True,
+            }
+            state['records'][record_key] = record
+            # Persist recovery information before touching the agent config.
+            write_json(prefix / 'instances.json', state)
+        current = read_settings(path)
+        if current != data:
+            print(f'{label} 配置正在变化，请重跑 oktt。', file=sys.stderr)
+            return 1
+        current['statusLine'] = record['installed']
+        write_json(path, current)
+        record['pending'] = False
+        write_json(prefix / 'instances.json', state)
+        print(f'已启用 {label}。')
+    except (OSError, ValueError, KeyError, TypeError):
+        print(f'{label} 配置无法处理，请检查配置后重跑 oktt。', file=sys.stderr)
+        return 1
+    return 0
+
+
 def sync_instances(prefix, *, enable=False, locked=False):
     prefix = Path(prefix).resolve()
     with nullcontext() if locked else instance_lock(prefix):
@@ -143,91 +368,85 @@ def sync_instances(prefix, *, enable=False, locked=False):
             write_json(prefix / 'instances.json', state)
         discovered = discover_instances()
         if not discovered:
-            print('未发现 Codex 实例。')
+            print('未发现可接入的 Codex、Claude Code 或 AGY 实例。')
             return 0
-        for directory, label in discovered.items():
-            path = Path(directory) / 'hooks.json'
-            try:
-                data, stops = read_hooks(path)
-                record = state['records'].get(directory)
-                if record:
-                    own = record['handler']
-                    present = any(h == own for g in stops for h in g['hooks'])
-                    if record.get('disabled'):
-                        print(f'{label} 已停用，跳过。')
-                        continue
-                    if present:
-                        if record.get('pending'):
-                            record['pending'] = False
-                            write_json(prefix / 'instances.json', state)
-                        continue
-                    if not record.get('pending') or digest(stops) != record['previous_hash']:
-                        record['disabled'] = True
-                        write_json(prefix / 'instances.json', state)
-                        print(f'{label} 的 Hook 已更改或移除，跳过。')
-                        continue
-                else:
-                    command = shlex.join([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'])
-                    handler = {'type': 'command', 'command': command, 'timeout': 10}
-                    # An unmanaged OKTT hook must not be duplicated or adopted.
-                    if any('oktt.py' in h.get('command', '') for g in stops for h in g['hooks']):
-                        print(f'{label} 已有其他 OKTT 配置，跳过。')
-                        continue
-                    installed = stops + [{'hooks': [handler]}]
-                    record = {'path': str(path), 'removed': [], 'previous_hash': digest(stops),
-                              'previous_exists': 'Stop' in data.get('hooks', {}),
-                              'installed_hash': digest(installed), 'handler': handler, 'pending': True}
-                    state['records'][directory] = record
-                    # Persist recovery information before touching the agent config.
-                    write_json(prefix / 'instances.json', state)
-                current, current_stops = read_hooks(path)
-                if current != data:
-                    print(f'{label} 配置正在变化，请重跑 oktt。', file=sys.stderr)
-                    return 1
-                current.setdefault('hooks', {})['Stop'] = current_stops + [{'hooks': [record['handler']]}]
-                write_json(path, current)
-                record['pending'] = False
-                write_json(prefix / 'instances.json', state)
-                print(f'已启用 {label}。')
-            except (OSError, ValueError, KeyError, TypeError):
-                print(f'{label} 配置无法处理，请检查配置后重跑 oktt。', file=sys.stderr)
-                return 1
+        for cli_kind, directory, label in discovered:
+            if cli_kind == 'codex':
+                rc = _sync_codex_instance(prefix, state, directory, label)
+            else:
+                rc = _sync_statusline_instance(prefix, state, cli_kind, directory, label)
+            if rc != 0:
+                return rc
         return 0
+
+
+def _unconfigure_codex_record(prefix, state, record_key, record, keep_disabled):
+    path = Path(record['path'])
+    present = False
+    if path.exists():
+        data, stops = read_hooks(path)
+        own = record['handler']
+        present = any(h == own for g in stops for h in g['hooks'])
+        if not present and any(str(prefix / 'oktt.py') in h.get('command', '') for g in stops for h in g['hooks']):
+            raise ValueError('owned Hook was modified; restore it before uninstall')
+        if present:
+            restored = restore_tt(without_handlers(stops, lambda h: h == own),
+                                  record['removed'], digest(stops) == record['installed_hash'])
+            hooks = data['hooks']
+            if restored or record['previous_exists']:
+                hooks['Stop'] = restored
+            else:
+                hooks.pop('Stop', None)
+            if not hooks:
+                data.pop('hooks', None)
+            if keep_disabled:
+                record['restoring'] = True
+                write_json(prefix / 'instances.json', state)
+            write_json(path, data)
+    if keep_disabled and not present and not record.get('pending') and not record.get('restoring'):
+        record['disabled'] = True
+        write_json(prefix / 'instances.json', state)
+        return
+    del state['records'][record_key]
+    write_json(prefix / 'instances.json', state)
+
+
+def _unconfigure_statusline_record(prefix, state, record_key, record, keep_disabled):
+    path = Path(record['path'])
+    present = False
+    if path.exists():
+        data = read_settings(path)
+        own = record['installed']
+        current = data.get('statusLine')
+        present = current == own
+        if not present and isinstance(current, dict) and str(prefix / 'oktt.py') in str(current.get('command', '')):
+            raise ValueError('owned statusLine was modified; restore it before uninstall')
+        if present:
+            if record.get('previous_exists'):
+                data['statusLine'] = record['previous']
+            else:
+                data.pop('statusLine', None)
+            if keep_disabled:
+                record['restoring'] = True
+                write_json(prefix / 'instances.json', state)
+            write_json(path, data)
+    if keep_disabled and not present and not record.get('pending') and not record.get('restoring'):
+        record['disabled'] = True
+        write_json(prefix / 'instances.json', state)
+        return
+    del state['records'][record_key]
+    write_json(prefix / 'instances.json', state)
 
 
 def unconfigure_instances(prefix, locked=False, *, keep_disabled=False):
     prefix = Path(prefix).resolve()
     with nullcontext() if locked else instance_lock(prefix):
         state = load_state(prefix)
-        for directory, record in list(state['records'].items()):
-            path = Path(record['path'])
-            present = False
-            if path.exists():
-                data, stops = read_hooks(path)
-                own = record['handler']
-                present = any(h == own for g in stops for h in g['hooks'])
-                if not present and any(str(prefix / 'oktt.py') in h.get('command', '') for g in stops for h in g['hooks']):
-                    raise ValueError('owned Hook was modified; restore it before uninstall')
-                if present:
-                    restored = restore_tt(without_handlers(stops, lambda h: h == own),
-                                          record['removed'], digest(stops) == record['installed_hash'])
-                    hooks = data['hooks']
-                    if restored or record['previous_exists']:
-                        hooks['Stop'] = restored
-                    else:
-                        hooks.pop('Stop', None)
-                    if not hooks:
-                        data.pop('hooks', None)
-                    if keep_disabled:
-                        record['restoring'] = True
-                        write_json(prefix / 'instances.json', state)
-                    write_json(path, data)
-            if keep_disabled and not present and not record.get('pending') and not record.get('restoring'):
-                record['disabled'] = True
-                write_json(prefix / 'instances.json', state)
-                continue
-            del state['records'][directory]
-            write_json(prefix / 'instances.json', state)
+        for record_key, record in list(state['records'].items()):
+            if record.get('key') == 'statusLine' or record.get('cli') in ('claude', 'agy'):
+                _unconfigure_statusline_record(prefix, state, record_key, record, keep_disabled)
+            else:
+                _unconfigure_codex_record(prefix, state, record_key, record, keep_disabled)
 
 
 def show_status(cli, agents):
@@ -280,7 +499,7 @@ def show_status(cli, agents):
 
 
 COMMAND_GUIDE = """OKTT 命令
-  oktt                 接入 One 新增的 Codex 实例，显示日报和命令清单
+  oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
   oktt daily           查看每日用量和年度热力图
   oktt weekly          按周查看用量
   oktt monthly         按月查看用量
@@ -306,7 +525,7 @@ def run_command(prefix, cli, argv):
     cli._apply_theme_override(theme)
     command, options = (args[0], args[1:]) if args else ('daily', [])
     if command in ('--version', '-v', '-V'):
-        print(f'OKTT 1.0.0-tt0.5.9 (Token Tracker {cli._get_version()} by stormzhang)')
+        print(f'OKTT 1.0.1-tt0.5.9 (Token Tracker {cli._get_version()} by stormzhang)')
         print('https://github.com/stormzhang/token-tracker')
         return 0
     if command in ('--help', '-h', 'help'):

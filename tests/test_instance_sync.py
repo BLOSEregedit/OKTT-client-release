@@ -23,7 +23,8 @@ class InstanceSyncTests(unittest.TestCase):
         self.cwd = self.home / 'arbitrary-project'
         self.cwd.mkdir()
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME')}
+                    if key not in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GEMINI_CLI_HOME',
+                                   'ANTIGRAVITY_CLI_HOME', 'XDG_CONFIG_HOME')}
         self.env.update(HOME=str(self.home), PYTHONDONTWRITEBYTECODE='1',
                         PATH=str(self.home / '.local/bin') + os.pathsep + os.environ['PATH'])
         self.one = self.home / 'Library/Application Support/One/settings.json'
@@ -245,6 +246,123 @@ class InstanceSyncTests(unittest.TestCase):
         self.install()
         self.run_command(['oktt'])
         self.assertIn(command, self.commands(directory))
+
+    def test_sync_discovers_claude_and_agy_including_isolated_dirs(self):
+        codex = self.instance('codex')
+        claude = self.home / '.claude'
+        claude.mkdir()
+        (claude / 'settings.json').write_text(json.dumps({'theme': 'dark'}))
+        claude_iso = self.home / '.claude-work'
+        claude_iso.mkdir()
+        (claude_iso / 'settings.json').write_text(json.dumps({'custom': 1}))
+        agy_default = self.home / '.gemini/antigravity-cli'
+        agy_default.mkdir(parents=True)
+        (agy_default / 'settings.json').write_text(json.dumps({'padding': 0}))
+        # Bare ~/.gemini with only GEMINI.md must not receive a bogus settings.json.
+        (self.home / '.gemini/GEMINI.md').write_text('# rule\n')
+        agy_ok = self.home / '.agy-ok/antigravity-cli'
+        agy_ok.mkdir(parents=True)
+        (agy_ok / 'settings.json').write_text(json.dumps({'padding': 1}))
+        agy_home = self.home / '.agy-home/.gemini/antigravity-cli'
+        agy_home.mkdir(parents=True)
+        agy_direct = self.home / '.agy-direct'
+        agy_direct.mkdir()
+        (agy_direct / 'settings.json').write_text(json.dumps({'direct': True}))
+        agy_uninit = self.home / '.agy-uninit'
+        agy_uninit.mkdir()
+        (agy_uninit / 'GEMINI.md').write_text('# uninit\n')
+
+        self.install()
+        result = self.run_command(['oktt'])
+        self.assertIn('已启用 Codex', result.stdout)
+        self.assertIn('已启用 Claude', result.stdout)
+        self.assertIn('已启用 AGY', result.stdout)
+        self.assertIn('已启用 agy-ok', result.stdout)
+
+        self.assertEqual(sum('oktt.py' in cmd for cmd in self.commands(codex)), 1)
+        for path in (claude / 'settings.json', claude_iso / 'settings.json'):
+            data = json.loads(path.read_text())
+            self.assertEqual(data['statusLine']['type'], 'command')
+            self.assertIn('--cli claude', data['statusLine']['command'])
+            res = subprocess.run(
+                data['statusLine']['command'], shell=True, cwd=self.cwd, env=self.env,
+                input=json.dumps({'model': {'display_name': 'Claude-4'}}), text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn('Claude-4', res.stdout)
+
+        for path in (
+            agy_default / 'settings.json',
+            agy_ok / 'settings.json',
+            agy_home / 'settings.json',
+            agy_direct / 'settings.json',
+        ):
+            data = json.loads(path.read_text())
+            self.assertEqual(data['statusLine']['type'], 'command')
+            self.assertIn('--cli agy', data['statusLine']['command'])
+            res = subprocess.run(
+                data['statusLine']['command'], shell=True, cwd=self.cwd, env=self.env,
+                input=json.dumps({'model': {'display_name': 'Gemini-3'}}), text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn('Gemini-3', res.stdout)
+
+        self.assertFalse((self.home / '.gemini/settings.json').exists())
+        self.assertFalse((agy_uninit / 'settings.json').exists())
+
+        snapshots = {
+            path: path.read_bytes()
+            for path in (
+                claude / 'settings.json', claude_iso / 'settings.json',
+                agy_default / 'settings.json', agy_ok / 'settings.json',
+                agy_home / 'settings.json', agy_direct / 'settings.json',
+            )
+        }
+        self.run_command(['oktt'])
+        for path, expected in snapshots.items():
+            self.assertEqual(path.read_bytes(), expected)
+
+        # Unsetup restores statusLine and preserves unrelated settings, setup re-enables.
+        self.run_command(['oktt', 'unsetup'])
+        self.assertEqual(json.loads((claude / 'settings.json').read_text()), {'theme': 'dark'})
+        self.assertEqual(json.loads((agy_default / 'settings.json').read_text()), {'padding': 0})
+        self.assertEqual(json.loads((agy_direct / 'settings.json').read_text()), {'direct': True})
+        self.run_command(['oktt'])
+        self.assertNotIn('statusLine', json.loads((claude / 'settings.json').read_text()))
+
+        self.run_command(['oktt', 'setup'])
+        self.assertIn('--cli claude', json.loads((claude / 'settings.json').read_text())['statusLine']['command'])
+        self.assertIn('--cli agy', json.loads((agy_ok / 'settings.json').read_text())['statusLine']['command'])
+
+        # Manual removal on one isolated AGY keeps it opted out.
+        manual = json.loads((agy_direct / 'settings.json').read_text())
+        del manual['statusLine']
+        (agy_direct / 'settings.json').write_text(json.dumps(manual))
+        self.run_command(['oktt'])
+        self.run_command(['oktt', 'setup'])
+        self.assertNotIn('statusLine', json.loads((agy_direct / 'settings.json').read_text()))
+
+        self.install('--uninstall')
+        self.assertEqual(json.loads((claude / 'settings.json').read_text()), {'theme': 'dark'})
+        self.assertEqual(json.loads((agy_ok / 'settings.json').read_text()), {'padding': 1})
+        self.assertEqual(json.loads((agy_home / 'settings.json').read_text()), {})
+
+    def test_sync_preserves_existing_non_oktt_or_other_oktt_statusline(self):
+        claude = self.home / '.claude'
+        claude.mkdir()
+        custom_sl = {'type': 'command', 'command': 'custom-statusline'}
+        (claude / 'settings.json').write_text(json.dumps({'statusLine': custom_sl}))
+        agy = self.home / '.gemini/antigravity-cli'
+        agy.mkdir(parents=True)
+        other_oktt = {'type': 'command', 'command': 'python3 /other/oktt.py --cli agy'}
+        (agy / 'settings.json').write_text(json.dumps({'statusLine': other_oktt}))
+
+        self.install()
+        result = self.run_command(['oktt'])
+        self.assertIn('已有其他 statusLine 配置', result.stdout)
+        self.assertIn('已有其他 OKTT 配置', result.stdout)
+        self.assertEqual(json.loads((claude / 'settings.json').read_text())['statusLine'], custom_sl)
+        self.assertEqual(json.loads((agy / 'settings.json').read_text())['statusLine'], other_oktt)
 
 
 if __name__ == '__main__':

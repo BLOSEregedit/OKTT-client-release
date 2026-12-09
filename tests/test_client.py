@@ -315,6 +315,67 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(config.read_text(),original)
             self.assertFalse(prefix.exists())
 
+    def test_configure_succeeds_on_existing_installation_for_multiple_clis(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
+            home = Path(directory) / 'fake-home'
+            home.mkdir()
+            env = {
+                key: value for key, value in os.environ.items()
+                if key not in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GEMINI_CLI_HOME',
+                               'ANTIGRAVITY_CLI_HOME', 'XDG_CONFIG_HOME')
+            }
+            env.update(HOME=str(home), PATH=str(home / '.local/bin') + os.pathsep + os.environ['PATH'])
+            claude_home = Path(directory) / 'claude-cfg'
+            claude_home.mkdir()
+            (claude_home / 'settings.json').write_text(json.dumps({'theme': 'nord'}))
+            agy_home = Path(directory) / 'agy-cfg'
+            agy_home.mkdir()
+            (agy_home / 'settings.json').write_text(json.dumps({'padding': 2}))
+            existing_home = Path(directory) / 'agy-existing'
+            existing_home.mkdir()
+            (existing_home / 'settings.json').write_text(json.dumps({
+                'statusLine': {'type': 'command', 'command': 'old-bar'},
+            }))
+
+            installer = [sys.executable, str(ROOT / 'client/install.py')]
+            self.assertEqual(subprocess.run(installer, env=env, capture_output=True, text=True).returncode, 0)
+            installed_installer = [sys.executable, str(home / '.local/share/oktt/install.py')]
+
+            r1 = subprocess.run(installed_installer + ['--configure', 'claude', '--config-home', str(claude_home)], env=env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = subprocess.run(installed_installer + ['--configure', 'agy', '--config-home', str(agy_home)], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            # Re-running same configure is idempotent without losing previous settings.
+            r2_again = subprocess.run(installed_installer + ['--configure', 'agy', '--config-home', str(agy_home)], env=env, capture_output=True, text=True)
+            self.assertEqual(r2_again.returncode, 0, r2_again.stderr)
+
+            # Without --replace-existing, existing third-party statusLine is refused without breaking install.
+            r_refused = subprocess.run(installed_installer + ['--configure', 'agy', '--config-home', str(existing_home)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r_refused.returncode, 0)
+            self.assertEqual(json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'], 'old-bar')
+
+            # With --replace-existing, third-party statusLine is replaced and tracked.
+            r3 = subprocess.run(installed_installer + ['--configure', 'agy', '--config-home', str(existing_home), '--replace-existing'], env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn('--cli claude', json.loads((claude_home / 'settings.json').read_text())['statusLine']['command'])
+            self.assertIn('--cli agy', json.loads((agy_home / 'settings.json').read_text())['statusLine']['command'])
+            self.assertIn('--cli agy', json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'])
+
+            # unsetup / setup manage all configured targets, and uninstall restores all original values.
+            self.assertEqual(subprocess.run(['oktt', 'unsetup'], env=env, capture_output=True, text=True).returncode, 0)
+            self.assertEqual(json.loads((claude_home / 'settings.json').read_text()), {'theme': 'nord'})
+            self.assertEqual(json.loads((agy_home / 'settings.json').read_text()), {'padding': 2})
+            self.assertEqual(json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'], 'old-bar')
+
+            self.assertEqual(subprocess.run(['oktt', 'setup'], env=env, capture_output=True, text=True).returncode, 0)
+            self.assertIn('--cli claude', json.loads((claude_home / 'settings.json').read_text())['statusLine']['command'])
+            self.assertIn('--cli agy', json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'])
+
+            self.assertEqual(subprocess.run(installer + ['--uninstall'], env=env, capture_output=True, text=True).returncode, 0)
+            self.assertEqual(json.loads((claude_home / 'settings.json').read_text()), {'theme': 'nord'})
+            self.assertEqual(json.loads((agy_home / 'settings.json').read_text()), {'padding': 2})
+            self.assertEqual(json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'], 'old-bar')
+
     def test_codex_current_turn_wins_over_shared_member_cache(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
             path=Path(directory)/'session.jsonl'
