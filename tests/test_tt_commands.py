@@ -91,7 +91,8 @@ class TTCommandTests(unittest.TestCase):
         self.assertEqual(set(rows), {
             'oktt', 'oktt daily', 'oktt weekly', 'oktt monthly', 'oktt status',
             'oktt dashboard', 'oktt sessions [N]', 'oktt sidebar', 'oktt sidebar --once',
-            'oktt theme', 'oktt cli', 'oktt setup', 'oktt unsetup', 'oktt --version', 'oktt --help',
+            'oktt theme', 'oktt cli', 'oktt update', 'oktt setup', 'oktt unsetup',
+            'oktt --version', 'oktt --help',
         })
         self.assertTrue(all(rows.values()))
         self.assertIn('--sort FIELD', options)
@@ -135,7 +136,7 @@ class TTCommandTests(unittest.TestCase):
         for flag in ('--version', '-v', '-V'):
             with self.subTest(flag=flag):
                 output = self.command(flag).stdout.lower()
-                self.assertIn('oktt 1.0.1-tt0.5.9', output)
+                self.assertIn('oktt 1.0.2-tt0.5.9', output)
                 self.assertIn('token tracker 0.5.9 by stormzhang', output)
         self.assertFalse((self.codex / 'hooks.json').exists())
 

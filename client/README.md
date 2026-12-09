@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.0.1-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片及 `oktt cli` 工具管理。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.0.2-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -44,6 +44,7 @@ oktt
 | `oktt theme preview nord` | 预览指定主题 |
 | `oktt theme set nord` | 保存指定主题 |
 | `oktt cli` | 检测并按官方脚本升级/安装主流 AI CLI，同步全局规则软链 |
+| `oktt update` | 从 GitHub Releases 比对版本并校验 SHA-256 后原地升级 OKTT |
 | `oktt setup` | 启用 OKTT 接入 |
 | `oktt unsetup` | 停用 OKTT 接入并恢复此前配置 |
 | `oktt --version` | 查看 OKTT 和上游 TT 版本 |
@@ -57,7 +58,9 @@ oktt
 
 `oktt setup` 启用 Codex、Claude Code 和 AGY 的默认、环境变量、One 登记与隔离实例目录接入，并恢复本安装显式登记的状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
 
-`oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，未安装优先确保 `curl` 后走官方脚本（无 `curl`/`wget` 脚本如 `dsh` 或失败项在末尾输出官方安装指引）；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件软链至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建软链），校验有效后自动删除本次临时备份。
+`oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，若检测到桌面端托管 `codex` 则先备份包装脚本并切换为官方独立 CLI；若用户目录下的工具自更新失败或暂存未立即生效（如 `kimi upgrade`），自动回退到带原目录环境变量的官方 `curl` 脚本升级并复检；未安装优先确保 `curl` 后走官方脚本；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件软链至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建软链），校验有效后自动删除本次临时备份。
+
+`oktt update` 直接检测 `OKTT-client-release` 最新发布版本（支持 `--check` 仅检测与 `-y` 自动确认），核对 `SHA256SUMS` 一致后调用官方安装包原地升级，保留已有 `instances.json` 与三端配置记录。
 
 主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。如需单独指定非默认目录或覆盖已有 `statusLine`，见下文手动配置说明。
 

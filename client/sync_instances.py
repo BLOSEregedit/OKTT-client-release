@@ -498,6 +498,8 @@ def show_status(cli, agents):
         cli.get_console().print(line, markup=False)
 
 
+OKTT_VERSION = '1.0.2-tt0.5.9'
+
 COMMAND_GUIDE = """OKTT 命令
   oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
   oktt daily           查看每日用量和年度热力图
@@ -510,6 +512,7 @@ COMMAND_GUIDE = """OKTT 命令
   oktt sidebar --once  打印一次侧边栏快照
   oktt theme           查看当前主题
   oktt cli             检测并升级主流 AI CLI，同步全局规则软链接
+  oktt update          检测并从 GitHub 升级 OKTT 客户端
   oktt setup           启用 OKTT 状态栏和实例自动接入
   oktt unsetup         恢复此前的状态栏配置，暂停自动接入
   oktt --version       查看版本
@@ -525,7 +528,7 @@ def run_command(prefix, cli, argv):
     cli._apply_theme_override(theme)
     command, options = (args[0], args[1:]) if args else ('daily', [])
     if command in ('--version', '-v', '-V'):
-        print(f'OKTT 1.0.1-tt0.5.9 (Token Tracker {cli._get_version()} by stormzhang)')
+        print(f'OKTT {OKTT_VERSION} (Token Tracker {cli._get_version()} by stormzhang)')
         print('https://github.com/stormzhang/token-tracker')
         return 0
     if command in ('--help', '-h', 'help'):
@@ -566,6 +569,13 @@ def main():
         except (OSError, ValueError) as error:
             print(f'OKTT：{error}', file=sys.stderr)
             return 1
+    if argv and argv[0] == 'update':
+        try:
+            from cli_tools import run_oktt_update
+            return run_oktt_update(prefix, OKTT_VERSION, argv[1:])
+        except (OSError, ValueError) as error:
+            print(f'OKTT：{error}', file=sys.stderr)
+            return 1
     if not argv:
         try:
             sync_status = sync_instances(prefix)
@@ -591,13 +601,6 @@ def main():
     except (OSError, ValueError) as error:
         print(f'OKTT：{error}', file=sys.stderr)
         return 1
-    if argv and argv[0] == 'cli':
-        try:
-            from cli_tools import run_cli_command
-            return run_cli_command(argv[1:])
-        except (OSError, ValueError) as error:
-            print(f'OKTT：{error}', file=sys.stderr)
-            return 1
     if not argv:
         print()
         print(COMMAND_GUIDE)
@@ -605,4 +608,8 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (KeyboardInterrupt, EOFError):
+        print('\n已取消。', file=sys.stderr)
+        raise SystemExit(130)

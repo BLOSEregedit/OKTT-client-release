@@ -17,7 +17,9 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 
 from oktt import _ssl_context
 
@@ -122,6 +124,7 @@ class CliStatus:
     local_version: str
     remote_version: str
     remote_error: str = ""
+    install_kind: str = ""
 
     @property
     def state(self):
@@ -273,15 +276,101 @@ def fetch_remote_version(spec, home=None):
     return ""
 
 
+def _inspect_codex_install(binary_path):
+    if not binary_path:
+        return ""
+    path = Path(binary_path).expanduser()
+    resolved = str(path)
+    with contextlib.suppress(OSError):
+        resolved = str(path.resolve())
+    if "/packages/standalone/" in resolved:
+        return "standalone"
+    if "/Applications/ChatGPT.app" in resolved or "CodexCLI.app" in resolved:
+        return "desktop"
+    if any(part in resolved or part in str(path) for part in ("/opt/homebrew", "/usr/local/Cellar", "node_modules")):
+        return "package_manager"
+    with contextlib.suppress(OSError):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192:
+            head = path.read_text(encoding="utf-8", errors="ignore")
+            if "ChatGPT.app" in head or "CodexCLI.app" in head:
+                return "desktop"
+    return "unknown"
+
+
+def _is_user_owned_binary(binary_path, home=None):
+    if not binary_path:
+        return False
+    base = Path(home or Path.home()).expanduser().resolve()
+    candidate = Path(binary_path).expanduser()
+    if not candidate.is_absolute():
+        return False
+    # Accept symlinks inside $HOME unless their target belongs to a global package manager.
+    try:
+        parent_in_home = candidate.parent.resolve().is_relative_to(base)
+    except OSError:
+        return False
+    if not parent_in_home:
+        return False
+    with contextlib.suppress(OSError):
+        resolved = str(candidate.resolve())
+        if any(part in resolved for part in ("/opt/homebrew", "/usr/local/Cellar", "node_modules")):
+            return False
+    return True
+
+
+def _backup_codex_wrapper(binary_path, home=None, print_fn=print):
+    path = Path(binary_path).expanduser()
+    with contextlib.suppress(OSError):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536:
+            cache_dir = Path(home or Path.home()).expanduser() / ".cache/oktt"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            backup = cache_dir / "codex-desktop-wrapper.bak"
+            shutil.copy2(path, backup)
+            print_fn(f"已备份原 Codex 包装脚本到 {backup}")
+            return str(backup)
+    return ""
+
+
+def _installer_options(spec, binary_path="", home=None):
+    env = os.environ.copy()
+    extra_args = []
+    base = Path(home or Path.home()).expanduser().resolve()
+    in_home = _is_user_owned_binary(binary_path, home=home)
+    bin_parent = Path(binary_path).expanduser().parent if binary_path else None
+    if spec.key == "codex":
+        env["CODEX_NON_INTERACTIVE"] = "true"
+        if in_home and bin_parent is not None:
+            env["CODEX_INSTALL_DIR"] = str(bin_parent)
+    elif spec.key == "kimi":
+        env["KIMI_NO_MODIFY_PATH"] = "1"
+        if in_home and bin_parent is not None and bin_parent.name == "bin":
+            env["KIMI_INSTALL_DIR"] = str(bin_parent.parent)
+    elif spec.key == "grok":
+        if in_home and bin_parent is not None:
+            env["GROK_BIN_DIR"] = str(bin_parent)
+    elif spec.key == "antigravity":
+        if in_home and bin_parent is not None and bin_parent.resolve() != (base / ".local/bin"):
+            extra_args = ["--", "--dir", str(bin_parent)]
+    return env, extra_args
+
+
 def check_all_clis(home=None):
     def inspect(spec):
         binary, local_ver = detect_local_version(spec, home=home)
+        install_kind = _inspect_codex_install(binary) if spec.key == "codex" and binary else ""
         remote_ver, err = "", ""
         try:
             remote_ver = fetch_remote_version(spec, home=home)
         except Exception as exc:
             err = type(exc).__name__
-        return CliStatus(spec=spec, binary=binary, local_version=local_ver, remote_version=remote_ver, remote_error=err)
+        return CliStatus(
+            spec=spec,
+            binary=binary,
+            local_version=local_ver,
+            remote_version=remote_ver,
+            remote_error=err,
+            install_kind=install_kind,
+        )
 
     with ThreadPoolExecutor(max_workers=len(CLI_SPECS)) as pool:
         return list(pool.map(inspect, CLI_SPECS))
@@ -330,7 +419,7 @@ def ensure_curl_available(print_fn=print):
     return ""
 
 
-def _run_official_installer(spec, curl_bin, print_fn=print):
+def _run_official_installer(spec, curl_bin, binary_path="", home=None, print_fn=print):
     wget_bin = find_cli_binary("wget") if spec.supports_wget else ""
     downloader = None
     if curl_bin:
@@ -341,12 +430,13 @@ def _run_official_installer(spec, curl_bin, print_fn=print):
         return False, "缺少 curl" + (" 且该官方脚本需要 curl" if not spec.supports_wget else " 与 wget")
     shell_bin = find_cli_binary(spec.install_shell) or spec.install_shell
     tool_label = Path(downloader[0]).name
+    env, extra_args = _installer_options(spec, binary_path=binary_path, home=home)
     print_fn(f"执行官方安装脚本: {tool_label} -fsSL {spec.install_url} | {spec.install_shell}")
     try:
         dl = subprocess.run(downloader, capture_output=True, text=True, timeout=30)
         if dl.returncode != 0 or not dl.stdout.strip():
             return False, (dl.stderr.strip() or f"{tool_label} 下载脚本失败 (exit {dl.returncode})")
-        inst = subprocess.run([shell_bin, "-s"], input=dl.stdout, text=True)
+        inst = subprocess.run([shell_bin, "-s", *extra_args], input=dl.stdout, text=True, env=env)
         if inst.returncode != 0:
             return False, f"官方安装脚本返回非零状态 ({inst.returncode})"
         return True, ""
@@ -379,9 +469,23 @@ def execute_cli_actions(selected_items, home=None, print_fn=print):
             manual_items.append(item)
             continue
         if item.binary:
-            ok, reason = _run_official_update(item, print_fn=print_fn)
+            if spec.key == "codex" and item.install_kind == "desktop":
+                _backup_codex_wrapper(item.binary, home=home, print_fn=print_fn)
+                print_fn("检测到桌面端托管 Codex，正在通过官方安装脚本切换为独立 CLI...")
+                ok, reason = _run_official_installer(spec, curl_bin, binary_path=item.binary, home=home, print_fn=print_fn)
+            else:
+                ok, reason = _run_official_update(item, print_fn=print_fn)
+                if not ok and spec.install_url and _is_user_owned_binary(item.binary, home=home):
+                    print_fn(f"官方自更新未完成（{reason}），改用官方安装脚本原地升级...")
+                    ok, reason = _run_official_installer(spec, curl_bin, binary_path=item.binary, home=home, print_fn=print_fn)
+                elif ok and spec.install_url and item.remote_version and _is_user_owned_binary(item.binary, home=home):
+                    _, mid_ver = detect_local_version(spec, home=home)
+                    mid_cmp = compare_semver(mid_ver, item.remote_version) if mid_ver else None
+                    if mid_cmp is not None and mid_cmp < 0:
+                        print_fn(f"{spec.name} 自更新未立即替换当前版本（仍为 {mid_ver}），改用官方安装脚本直接升级...")
+                        ok, reason = _run_official_installer(spec, curl_bin, binary_path=item.binary, home=home, print_fn=print_fn)
         else:
-            ok, reason = _run_official_installer(spec, curl_bin, print_fn=print_fn)
+            ok, reason = _run_official_installer(spec, curl_bin, home=home, print_fn=print_fn)
         if not ok:
             print_fn(f"✗ {spec.name} 处理失败：{reason}")
             manual_items.append(item)
@@ -651,6 +755,9 @@ def sync_global_rules(home=None, environ=None, input_fn=input, print_fn=print):
         for target in targets:
             print_fn(f"  ✓ {target} -> {source}")
         return 0
+    except KeyboardInterrupt:
+        _restore_snapshot(records)
+        raise
     except Exception as exc:
         _restore_snapshot(records)
         print_fn(f"\n✗ 全局规则软链同步失败并已回滚: {exc}（备份保留在 {backup_root}）")
@@ -660,44 +767,246 @@ def sync_global_rules(home=None, environ=None, input_fn=input, print_fn=print):
 def run_cli_command(options, home=None, environ=None, input_fn=input, print_fn=print):
     if options:
         raise ValueError("cli 不接受额外参数。")
-    print_fn("正在检测本地 CLI 与官方最新版本...")
-    statuses = check_all_clis(home=home)
-    up_to_date = [s for s in statuses if s.state == "up_to_date"]
-    selectable = [s for s in statuses if s.state != "up_to_date"]
+    try:
+        print_fn("正在检测本地 CLI 与官方最新版本...")
+        statuses = check_all_clis(home=home)
+        up_to_date = [s for s in statuses if s.state == "up_to_date"]
+        selectable = [s for s in statuses if s.state != "up_to_date"]
 
-    if up_to_date:
-        print_fn("\n已是最新版本：")
-        for item in up_to_date:
-            print_fn(f"  ✓ {item.spec.name} ({item.spec.command}) 版本 {item.local_version} 已是最新版本")
+        if up_to_date:
+            print_fn("\n已是最新版本：")
+            for item in up_to_date:
+                print_fn(f"  ✓ {item.spec.name} ({item.spec.command}) 版本 {item.local_version} 已是最新版本")
 
-    if selectable:
-        print_fn("\n可选择更新 / 安装：")
-        for idx, item in enumerate(selectable, 1):
-            if item.state == "updatable":
-                desc = f"{item.local_version} -> {item.remote_version}（可升级）"
-            elif item.state == "not_installed":
-                ver_info = f"可安装最新版本 {item.remote_version}" if item.remote_version else f"官方版本查询失败 ({item.remote_error})"
-                desc = f"未安装（{ver_info}）"
+        if selectable:
+            print_fn("\n可选择更新 / 安装：")
+            for idx, item in enumerate(selectable, 1):
+                if item.state == "updatable":
+                    if item.spec.key == "codex" and item.install_kind == "desktop":
+                        desc = f"{item.local_version} -> {item.remote_version}（桌面端托管，升级将切换为独立 CLI）"
+                    else:
+                        desc = f"{item.local_version} -> {item.remote_version}（可升级）"
+                elif item.state == "not_installed":
+                    ver_info = f"可安装最新版本 {item.remote_version}" if item.remote_version else f"官方版本查询失败 ({item.remote_error})"
+                    desc = f"未安装（{ver_info}）"
+                else:
+                    local_s = item.local_version or "版本未知"
+                    remote_s = item.remote_version or f"查询失败 ({item.remote_error})"
+                    desc = f"当前 {local_s} / 官方 {remote_s}"
+                print_fn(f"  {idx}. {item.spec.name} ({item.spec.command})  {desc}")
+            upgrade_opt = len(selectable) + 1
+            both_opt = len(selectable) + 2
+            print_fn(f"  {upgrade_opt}. 仅升级，不新装（快捷 u）")
+            print_fn(f"  {both_opt}. 既升级又新装（快捷 a）")
+
+            raw = input_fn(f"\n请输入要处理的编号（如 1 或 1,3，{upgrade_opt}/u 仅升级，{both_opt}/a 既升级又新装，回车跳过）：")
+            indices = _parse_selection(raw, selectable)
+            if not indices and (raw or "").strip().lower() in ("u", "upgrade", str(upgrade_opt)):
+                print_fn("当前没有可升级的已安装 CLI。")
+            if indices:
+                chosen = [selectable[i] for i in indices]
+                manual_items = execute_cli_actions(chosen, home=home, print_fn=print_fn)
+                if manual_items:
+                    print_fn("\n以下工具未能通过官方脚本自动完成，请使用官方地址/命令自行处理：")
+                    for item in manual_items:
+                        print_fn(f"  - {item.spec.name}: {item.spec.manual_hint}  ({item.spec.manual_url})")
+
+            return sync_global_rules(home=home, environ=environ, input_fn=input_fn, print_fn=print_fn)
+    except (KeyboardInterrupt, EOFError):
+        print_fn("\n已取消。")
+        return 130
+
+
+OKTT_RELEASE_REPO = "https://github.com/BLOSEregedit/OKTT-client-release"
+OKTT_VERSION_RE = re.compile(
+    r"^\s*v?(\d+)\.(\d+)\.(\d+)(?:\.post(\d+))?(?:-tt(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?)?\s*$"
+)
+SHA256_LINE_RE = re.compile(r"^([a-fA-F0-9]{64})\s+\*?(.+)$")
+
+
+def parse_oktt_version(text):
+    match = OKTT_VERSION_RE.match(text or "")
+    if not match:
+        return None
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    post = int(match.group(4) or 0)
+    if match.group(5) is not None:
+        tt_ver = (int(match.group(5)), int(match.group(6)), int(match.group(7)))
+    else:
+        tt_ver = (major, minor, patch)
+    pre = match.group(8) or ""
+    pre_parts = []
+    for part in pre.split(".") if pre else []:
+        pre_parts.append((0, int(part)) if part.isdigit() else (1, part))
+    key = ((major, minor, patch, post), (*tt_ver, 1 if not pre else 0, tuple(pre_parts)))
+    raw = f"{major}.{minor}.{patch}" + (f".post{post}" if post else "")
+    if match.group(5) is not None:
+        raw += f"-tt{tt_ver[0]}.{tt_ver[1]}.{tt_ver[2]}" + (f"-{pre}" if pre else "")
+    return key, raw
+
+
+def compare_oktt_versions(local_text, remote_text):
+    local_parsed = parse_oktt_version(local_text)
+    remote_parsed = parse_oktt_version(remote_text)
+    if not local_parsed or not remote_parsed:
+        return None
+    a, b = local_parsed[0], remote_parsed[0]
+    return -1 if a < b else 1 if a > b else 0
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_latest_oktt_release(repo_url=OKTT_RELEASE_REPO, timeout=10):
+    base = repo_url.rstrip("/")
+    latest_url = f"{base}/releases/latest"
+    tag_prefix = f"{base}/releases/tag/"
+    final_url = ""
+    try:
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()), _NoRedirect())
+        req = urllib.request.Request(latest_url, method="HEAD", headers={"User-Agent": "oktt-updater"})
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                final_url = resp.geturl()
+        except urllib.error.HTTPError as err:
+            location = err.headers.get("Location") if err.headers else None
+            if err.code in (301, 302, 303, 307, 308) and location:
+                final_url = urllib.parse.urljoin(latest_url, location)
             else:
-                local_s = item.local_version or "版本未知"
-                remote_s = item.remote_version or f"查询失败 ({item.remote_error})"
-                desc = f"当前 {local_s} / 官方 {remote_s}"
-            print_fn(f"  {idx}. {item.spec.name} ({item.spec.command})  {desc}")
-        upgrade_opt = len(selectable) + 1
-        both_opt = len(selectable) + 2
-        print_fn(f"  {upgrade_opt}. 仅升级，不新装（快捷 u）")
-        print_fn(f"  {both_opt}. 既升级又新装（快捷 a）")
+                raise
+    except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            raise
+        curl_bin = find_cli_binary("curl")
+        if not curl_bin:
+            raise
+        res = subprocess.run(
+            [curl_bin, "-fsSL", "-I", "-o", os.devnull, "-w", "%{url_effective}", "--proto", "=https", "--max-time", str(timeout), latest_url],
+            capture_output=True, text=True, timeout=timeout + 2,
+        )
+        if res.returncode != 0:
+            raise OSError(res.stderr.strip() or f"curl {res.returncode}")
+        final_url = res.stdout.strip()
+    if not final_url.startswith(tag_prefix):
+        raise ValueError(f"无法解析最新发布标签: {final_url or latest_url}")
+    tag = urllib.parse.unquote(final_url[len(tag_prefix):].split("?", 1)[0].split("#", 1)[0].strip("/"))
+    if not parse_oktt_version(tag):
+        raise ValueError(f"无效的 OKTT 发布版本号: {tag}")
+    return tag, f"{tag_prefix}{urllib.parse.quote(tag, safe='')}"
 
-        raw = input_fn(f"\n请输入要处理的编号（如 1 或 1,3，{upgrade_opt}/u 仅升级，{both_opt}/a 既升级又新装，回车跳过）：")
-        indices = _parse_selection(raw, selectable)
-        if not indices and (raw or "").strip().lower() in ("u", "upgrade", str(upgrade_opt)):
-            print_fn("当前没有可升级的已安装 CLI。")
-        if indices:
-            chosen = [selectable[i] for i in indices]
-            manual_items = execute_cli_actions(chosen, home=home, print_fn=print_fn)
-            if manual_items:
-                print_fn("\n以下工具未能通过官方脚本自动完成，请使用官方地址/命令自行处理：")
-                for item in manual_items:
-                    print_fn(f"  - {item.spec.name}: {item.spec.manual_hint}  ({item.spec.manual_url})")
 
-    return sync_global_rules(home=home, environ=environ, input_fn=input_fn, print_fn=print_fn)
+def _parse_sha256sums(text, filename="oktt-client.zip"):
+    for line in (text or "").splitlines():
+        match = SHA256_LINE_RE.match(line.strip())
+        if match and match.group(2).strip() == filename:
+            return match.group(1).lower()
+    raise ValueError(f"SHA256SUMS 缺少 {filename} 校验项")
+
+
+def _download_binary(url, dest_path, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": "oktt-updater"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()))
+        hasher = hashlib.sha256()
+        with opener.open(req, timeout=timeout) as resp, open(dest_path, "wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+        return hasher.hexdigest()
+    except (urllib.error.URLError, ssl.SSLError, OSError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            raise
+        curl_bin = find_cli_binary("curl")
+        if not curl_bin:
+            raise
+        res = subprocess.run(
+            [curl_bin, "-fsSL", "--proto", "=https", "--max-time", str(timeout), "-o", str(dest_path), url],
+            capture_output=True, text=True, timeout=timeout + 5,
+        )
+        if res.returncode != 0:
+            raise OSError(res.stderr.strip() or f"curl {res.returncode}")
+        hasher = hashlib.sha256()
+        with open(dest_path, "rb") as stream:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        return hasher.hexdigest()
+
+
+def run_oktt_update(prefix, current_version, options, *, home=None, input_fn=input, print_fn=print, repo_url=OKTT_RELEASE_REPO):
+    check_only = False
+    auto_yes = False
+    for opt in options:
+        if opt == "--check":
+            check_only = True
+        elif opt in ("-y", "--yes"):
+            auto_yes = True
+        else:
+            raise ValueError(f"update 不支持参数: {opt}")
+    try:
+        print_fn("正在检测 OKTT 最新版本...")
+        tag, release_url = fetch_latest_oktt_release(repo_url=repo_url)
+        remote_parsed = parse_oktt_version(tag)
+        remote_ver = remote_parsed[1] if remote_parsed else tag.lstrip("v")
+        print_fn(f"当前版本：{current_version}")
+        print_fn(f"最新版本：{remote_ver}")
+        cmp = compare_oktt_versions(current_version, remote_ver)
+        if cmp is not None and cmp >= 0:
+            print_fn(f"✓ OKTT {current_version} 已是最新版本。")
+            return 0
+        print_fn(f"发现新版本：{current_version} -> {remote_ver} ({release_url})")
+        if check_only:
+            print_fn("可执行 oktt update 立即下载并升级。")
+            return 0
+
+        base_home = Path(home or Path.home()).expanduser().resolve()
+        expected_prefix = (base_home / ".local/share/oktt").resolve()
+        prefix_path = Path(prefix).resolve()
+        if not (prefix_path / "manifest.json").is_file() or prefix_path != expected_prefix:
+            print_fn(f"当前运行目录并非标准安装路径 ({expected_prefix})，请手动下载新版安装包升级：{release_url}")
+            return 1
+
+        if not auto_yes:
+            ans = input_fn("是否立即下载、校验并升级？[Y/n]：").strip().lower()
+            if ans and ans not in ("y", "yes"):
+                print_fn("已取消。")
+                return 0
+
+        asset_base = f"{repo_url.rstrip('/')}/releases/download/{urllib.parse.quote(tag, safe='')}"
+        sums_text = _fetch_text(f"{asset_base}/SHA256SUMS")
+        expected_sha = _parse_sha256sums(sums_text)
+
+        with tempfile.TemporaryDirectory(prefix="oktt-update-") as tmpdir:
+            zip_path = Path(tmpdir) / "oktt-client.zip"
+            print_fn(f"正在下载 {tag} 安装包...")
+            actual_sha = _download_binary(f"{asset_base}/oktt-client.zip", zip_path)
+            if actual_sha != expected_sha:
+                raise ValueError(f"安装包 SHA-256 校验失败（期望 {expected_sha}，实际 {actual_sha}）")
+            try:
+                with zipfile.ZipFile(zip_path) as archive:
+                    names = set(archive.namelist())
+                    if "__main__.py" not in names or "client/install.py" not in names:
+                        raise ValueError("安装包缺少安装入口文件")
+            except zipfile.BadZipFile as exc:
+                raise ValueError("下载的安装包格式无效") from exc
+
+            print_fn("SHA-256 校验通过，正在原地升级...")
+            res = subprocess.run([sys.executable, str(zip_path)], capture_output=True, text=True)
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or "").strip()
+                raise OSError(detail or f"安装程序退出码 {res.returncode}")
+        print_fn(f"✓ OKTT 已升级到 {remote_ver}。")
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        print_fn("\n已取消。")
+        return 130
+    except (KeyboardInterrupt, EOFError):
+        print_fn("\n已取消。")
+        return 130
