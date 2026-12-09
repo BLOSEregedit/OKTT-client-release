@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.1.1-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.1.2-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -92,7 +92,7 @@ Codex 从当前 `CODEX_HOME/config.toml` 读取默认 `model_provider`，支持�
 
 查询只解析落盘默认配置，不解析命令行临时 `-c`／`--profile` 覆盖。会话 provider 与文件选择不符时省略额度。同名 provider 的临时地址覆盖无法从 Hook 输入确认，使用这种接入方式须先将默认接入配置落盘。命令鉴权、OAuth 和密钥链凭据不用于猫头鹰查询。未知 provider、缺失 Key 和登录方式变化时省略相应额度。无法确认选定身份时不会回退读取其他身份的 Key。后台只请求已确认的猫头鹰 HTTPS 地址，原始 Key 经子进程 stdin 传递，不进入命令参数、缓存或日志。
 
-猫头鹰入口异步刷新按地址和 Key 的摘要隔离缓存。Hook 读取 120 秒内的已完成结果，后台每 30 秒最多刷新一次，无有效结果时省略额度。官方入口只读当前回调或 Codex 指定 turn_id 的会话文件。CC Switch 导入卡片可使用同目录 `cc-switch.js`，地址和凭据取当前卡片默认值。
+猫头鹰入口按地址和 Key 的摘要隔离缓存。30 秒内直接读取缓存；30--120 秒内立即返回已有缓存并在后台异步刷新；无缓存或超过 120 秒过期时最多同步等待 2.5 秒完成首轮刷新，超时或失败则安全省略额度。官方入口只读当前回调或 Codex 指定 turn_id 的会话文件。CC Switch 导入卡片可使用同目录 `cc-switch.js`，地址和凭据取当前卡片默认值。
 
 上游模式下，身份和本轮归属已核验的模型响应额度优先于独立查询快照。独立查询仍使用自己的最近快照。后台规则和快照在客户端缓存刷新后生效，断网或已落盘的旧显示无法追溯改写。
 

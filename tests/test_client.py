@@ -779,5 +779,54 @@ class ClientTests(unittest.TestCase):
         self.assertAlmostEqual(astra_long, 4.8 + 6.0 + 0.08, places=6)
         self.assertEqual(stderr_buf.getvalue(), '')
 
+    def test_cold_cache_waits_briefly_for_refresh_while_warm_cache_stays_async(self):
+        self.make_codex_config('model_provider="owl"\n[model_providers.owl]\nbase_url="https://owl.bbdao.vip/v1"\nenv_key="WORK_KEY"\n')
+        base, key = 'https://owl.bbdao.vip/v1', 'synthetic-cold-key'
+        cpath = client.cache_path(base, key)
+        payload = {'model': 'gpt-6.2-sol'}
+
+        # 1. Cold cache (missing): waits up to COLD_REFRESH_WAIT_SECONDS and shows quota on the first turn.
+        waited = []
+        class ColdProcess:
+            stdin = io.BytesIO()
+            def wait(self, timeout=None):
+                waited.append(timeout)
+                cpath.write_text(json.dumps({
+                    'sampled_at': client.time.time(),
+                    'quota': {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 10080, 'used_percent': 12.5}]},
+                }))
+                return 0
+        with patch.dict(os.environ, {'WORK_KEY': key}), patch.object(client.subprocess, 'Popen', return_value=ColdProcess()):
+            output = client.render(payload, 'codex')
+        self.assertEqual(waited, [client.COLD_REFRESH_WAIT_SECONDS])
+        self.assertIn('12.5%', output)
+
+        # 2. Warm cache (30s <= age < 120s): spawns refresh in background without waiting.
+        cpath.write_text(json.dumps({
+            'sampled_at': client.time.time() - 60,
+            'quota': {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 10080, 'used_percent': 12.5}]},
+        }))
+        class WarmProcess:
+            stdin = io.BytesIO()
+            def wait(self, timeout=None):
+                raise AssertionError('warm cache must not block on wait')
+        with patch.dict(os.environ, {'WORK_KEY': key}), patch.object(client.subprocess, 'Popen', return_value=WarmProcess()) as spawn:
+            output = client.render(payload, 'codex')
+        spawn.assert_called_once()
+        self.assertIn('12.5%', output)
+
+        # 3. Expired cache (>120s) with refresh timeout: degrades gracefully by omitting quota.
+        cpath.write_text(json.dumps({
+            'sampled_at': client.time.time() - 180,
+            'quota': {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 10080, 'used_percent': 12.5}]},
+        }))
+        class SlowProcess:
+            stdin = io.BytesIO()
+            def wait(self, timeout=None):
+                raise client.subprocess.TimeoutExpired(cmd='oktt --refresh', timeout=timeout)
+        with patch.dict(os.environ, {'WORK_KEY': key}), patch.object(client.subprocess, 'Popen', return_value=SlowProcess()):
+            output = client.render(payload, 'codex')
+        self.assertNotIn('Limit:', output)
+
 
 if __name__ == '__main__': unittest.main()

@@ -45,6 +45,7 @@ EMPTY_COLORS = {
     )
 }
 MAX_TERMINAL_MAPPINGS = 20
+COLD_REFRESH_WAIT_SECONDS = 2.5
 CODEX_ANSI_MIN_VERSION = (0, 162, 0)
 CA_BUNDLE_CANDIDATES = (
     "/etc/ssl/cert.pem",
@@ -500,18 +501,22 @@ def refresh(base, key):
             _release_file_lock(lock)
 
 
+def _read_quota_cache(path):
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        age = time.time() - cached["sampled_at"]
+        if 0 <= age < 120 and isinstance(cached.get("quota"), dict):
+            return cached["quota"], age
+        return {}, age
+    return {}, float("inf")
+
+
 def owl_quota(base, key):
     usage_url(base)
     if not isinstance(key, str) or not key or len(key) > 8192:
         return {}
     path = cache_path(base, key)
-    result = {}
-    age = float("inf")
-    with contextlib.suppress(OSError, ValueError):
-        cached = json.loads(path.read_text(encoding="utf-8"))
-        age = time.time() - cached["sampled_at"]
-        if 0 <= age < 120 and isinstance(cached.get("quota"), dict):
-            result = cached["quota"]
+    result, age = _read_quota_cache(path)
     if 0 <= age < 30:
         return result
     # Credentials travel over stdin, never process arguments or output.
@@ -534,6 +539,12 @@ def owl_quota(base, key):
     )
     process.stdin.write(json.dumps({"base": base, "key": key}).encode())
     process.stdin.close()
+    if not result and COLD_REFRESH_WAIT_SECONDS > 0:
+        wait = getattr(process, "wait", None)
+        if callable(wait):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                wait(timeout=COLD_REFRESH_WAIT_SECONDS)
+                result, _ = _read_quota_cache(path)
     return result
 
 

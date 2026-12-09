@@ -553,7 +553,7 @@ def show_status(cli, agents):
         cli.get_console().print(line, markup=False)
 
 
-OKTT_VERSION = '1.1.1-tt0.5.9'
+OKTT_VERSION = '1.1.2-tt0.5.9'
 
 COMMAND_GUIDE = """OKTT 命令
   oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
