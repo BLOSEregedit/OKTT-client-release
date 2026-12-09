@@ -376,6 +376,90 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(json.loads((agy_home / 'settings.json').read_text()), {'padding': 2})
             self.assertEqual(json.loads((existing_home / 'settings.json').read_text())['statusLine']['command'], 'old-bar')
 
+    def test_windows_install_cmd_launcher_list2cmdline_and_msvcrt_lock(self):
+        import types
+        spec = importlib.util.spec_from_file_location('install_win', ROOT / 'client/install.py')
+        inst = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inst)
+
+        lock_events = []
+
+        class FakeMsvcrt:
+            LK_LOCK = 1
+            LK_NBLCK = 2
+            LK_UNLCK = 3
+
+            @staticmethod
+            def locking(fd, mode, nbytes):
+                lock_events.append((mode, nbytes))
+
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
+            fake_home = Path(directory) / 'win-home'
+            fake_home.mkdir()
+            claude_dir = fake_home / '.claude dir'
+            claude_dir.mkdir()
+            (claude_dir / 'settings.json').write_text(json.dumps({'theme': 'mocha'}), encoding='utf-8')
+            prefix = fake_home / '.local/share/oktt'
+            launcher = fake_home / '.local/bin/oktt.cmd'
+
+            with patch.object(inst, '_is_windows', return_value=True), \
+                 patch.object(inst, 'msvcrt', FakeMsvcrt), \
+                 patch.object(inst, 'fcntl', None), \
+                 patch.object(Path, 'home', return_value=fake_home):
+                with inst.install_lock(prefix.parent):
+                    pass
+                self.assertEqual(lock_events, [(FakeMsvcrt.LK_NBLCK, 1), (FakeMsvcrt.LK_UNLCK, 1)])
+
+                args = types.SimpleNamespace(prefix=prefix, uninstall=False, configure=None, config_home=None, replace_existing=False)
+                inst.perform_install(args)
+                self.assertTrue((prefix / 'oktt.cmd').is_file())
+                self.assertTrue(launcher.is_file())
+                self.assertFalse(launcher.is_symlink())
+                cmd_bytes = launcher.read_bytes()
+                self.assertTrue(cmd_bytes.startswith(b'@echo off\r\n'))
+                cmd_text = cmd_bytes.decode('utf-8')
+                self.assertIn('sync_instances.py', cmd_text)
+                self.assertIn('%*', cmd_text)
+                inst.installed_manifest(prefix)
+
+                cfg_args = types.SimpleNamespace(prefix=prefix, uninstall=False, configure='claude', config_home=claude_dir, replace_existing=False)
+                inst.perform_install(cfg_args)
+                sl_cmd = json.loads((claude_dir / 'settings.json').read_text(encoding='utf-8'))['statusLine']['command']
+                self.assertIn('--cli claude', sl_cmd)
+                self.assertNotIn("'", sl_cmd)
+
+                # Foreign oktt.cmd must be refused.
+                launcher.write_text('@echo off\r\necho foreign\r\n', encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    inst.check_launcher(launcher, prefix)
+                # Restore managed oktt.cmd and verify clean uninstall.
+                inst.install_managed_launcher(launcher, prefix)
+                un_args = types.SimpleNamespace(prefix=prefix, uninstall=True, configure=None, config_home=None, replace_existing=False)
+                inst.perform_install(un_args)
+                self.assertFalse(prefix.exists())
+                self.assertFalse(launcher.exists())
+                self.assertEqual(json.loads((claude_dir / 'settings.json').read_text(encoding='utf-8')), {'theme': 'mocha'})
+
+        # Verify oktt.py msvcrt fallback lock & unlock path.
+        oktt_events = []
+
+        class FakeOkttMsvcrt:
+            LK_LOCK = 1
+            LK_NBLCK = 2
+            LK_UNLCK = 3
+
+            @staticmethod
+            def locking(fd, mode, nbytes):
+                oktt_events.append(mode)
+
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
+            lock_file = Path(directory) / 'test.lock'
+            with patch.object(client, 'fcntl', None), patch.object(client, 'msvcrt', FakeOkttMsvcrt):
+                with open(lock_file, 'a+', encoding='utf-8') as stream:
+                    client._acquire_file_lock(stream, nonblocking=True)
+                    client._release_file_lock(stream)
+            self.assertEqual(oktt_events, [FakeOkttMsvcrt.LK_NBLCK, FakeOkttMsvcrt.LK_UNLCK])
+
     def test_codex_current_turn_wins_over_shared_member_cache(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
             path=Path(directory)/'session.jsonl'

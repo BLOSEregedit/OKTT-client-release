@@ -1,16 +1,20 @@
 # OKTT 客户端
 
-OKTT v1.0.2-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.1.0-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
-macOS 和 Linux 需要 Python 3.11 或更新版本。拿到本版客户端安装包后，在文件所在目录运行：
+macOS、Linux 和 Windows 10/11 均使用同一份安装包，需要 Python 3.11 或更新版本（Windows 建议配合 Windows Terminal 使用）。拿到安装包后，在文件所在目录运行：
 
 ```sh
+# macOS / Linux
 python3 oktt-client.zip
+
+# Windows (PowerShell / CMD)
+python oktt-client.zip
 ```
 
-升级时用新版安装包重跑同一命令。程序装在 `~/.local/share/oktt`，各实例共用一份。终端命令装在 `~/.local/bin/oktt`；若 shell 找不到 `oktt`，可直接使用此路径，或将 `~/.local/bin` 加入 `PATH`。
+升级时可直接运行 `oktt update`，或用新版安装包重跑安装命令。程序装在 `~/.local/share/oktt`，各实例共用一份。终端命令在 macOS／Linux 装在 `~/.local/bin/oktt`，在 Windows 装在 `%USERPROFILE%\.local\bin\oktt.cmd`；若终端找不到 `oktt`，可直接使用该路径，或将对应 `.local/bin` 目录加入 `PATH`。
 
 ## 接入新实例并查看 daily 报表
 
@@ -58,7 +62,7 @@ oktt
 
 `oktt setup` 启用 Codex、Claude Code 和 AGY 的默认、环境变量、One 登记与隔离实例目录接入，并恢复本安装显式登记的状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
 
-`oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，若检测到桌面端托管 `codex` 则先备份包装脚本并切换为官方独立 CLI；若用户目录下的工具自更新失败或暂存未立即生效（如 `kimi upgrade`），自动回退到带原目录环境变量的官方 `curl` 脚本升级并复检；未安装优先确保 `curl` 后走官方脚本；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件软链至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建软链），校验有效后自动删除本次临时备份。
+`oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，若检测到桌面端托管 `codex` 则先备份包装脚本并切换为官方独立 CLI；若用户目录下的工具自更新失败或暂存未立即生效（如 `kimi upgrade`），自动回退到带原目录环境变量的官方脚本（macOS／Linux 走 `curl`，Windows 走 PowerShell `.ps1`）升级并复检；未安装按平台走官方安装脚本；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件同步至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建链接；Windows 无软链权限时自动降级为 NTFS 硬链接或复制），校验有效后自动删除本次临时备份。
 
 `oktt update` 直接检测 `OKTT-client-release` 最新发布版本（支持 `--check` 仅检测与 `-y` 自动确认），核对 `SHA256SUMS` 一致后调用官方安装包原地升级，保留已有 `instances.json` 与三端配置记录。
 

@@ -4,7 +4,6 @@
 import argparse
 import contextlib
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 import math
@@ -23,6 +22,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from zipimport import zipimporter
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 
 OWL_HOSTS = {"owl.bbdao.vip", "ok.bbdao.vip"}
@@ -246,7 +254,7 @@ def codex_source(payload, environ=None):
     config_path = home / "config.toml"
     unknown = {"kind": "unknown"}
     try:
-        config = tomllib.loads(config_path.read_text()) if config_path.exists() else {}
+        config = tomllib.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
         profile = config.get("profile")
         active = config
         if profile:
@@ -287,7 +295,7 @@ def codex_source(payload, environ=None):
                 if active.get("cli_auth_credentials_store", "file") != "file":
                     return unknown
                 credential_path = home / "auth.json"
-                auth = json.loads(credential_path.read_text())
+                auth = json.loads(credential_path.read_text(encoding="utf-8"))
                 if auth.get("auth_mode") not in (None, "apikey", "api_key") or auth.get("tokens"):
                     return unknown
                 key = auth.get("OPENAI_API_KEY", "")
@@ -407,46 +415,76 @@ def _curl_fetch_quota(target_url, key):
     return None
 
 
+def _acquire_file_lock(stream, nonblocking=False):
+    if fcntl is not None:
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
+        fcntl.flock(stream.fileno(), flags)
+        return
+    if msvcrt is not None:
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write("0" if hasattr(stream, "encoding") else b"0")
+            stream.flush()
+        stream.seek(0)
+        mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
+        try:
+            msvcrt.locking(stream.fileno(), mode, 1)
+        except OSError as exc:
+            if nonblocking:
+                raise BlockingIOError from exc
+            raise
+
+
+def _release_file_lock(stream):
+    if msvcrt is not None and fcntl is None:
+        with contextlib.suppress(OSError):
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def refresh(base, key):
     path = cache_path(base, key)
-    with open(path.with_suffix(".lock"), "a") as lock:
+    with open(path.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _acquire_file_lock(lock, nonblocking=True)
         except BlockingIOError:
             return
-        if path.exists() and time.time() - path.stat().st_mtime < 30:
-            return
-        quota = {"status": "unavailable"}
-        target_url = usage_url(base)
-        transport_failed = False
         try:
-            request = urllib.request.Request(target_url, headers={"Authorization": "Bearer " + key})
-            opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=_ssl_context()))
-            with opener.open(request, timeout=3) as response:
-                data = response.read(262145)
-                if len(data) <= 262144:
-                    payload = json.loads(data)
-                    if isinstance(payload, dict) and isinstance(payload.get("oktt"), dict):
-                        quota = payload["oktt"]
-        except urllib.error.HTTPError as exc:
-            quota = {"status": "unavailable", "error": f"HTTP {exc.code}"}
-        except urllib.error.URLError as exc:
-            reason = exc.reason if isinstance(exc.reason, BaseException) else exc
-            quota = {"status": "unavailable", "error": type(reason).__name__}
-            transport_failed = True
-        except (OSError, ValueError) as exc:
-            quota = {"status": "unavailable", "error": type(exc).__name__}
-            transport_failed = True
-        if transport_failed:
-            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-                curl_quota = _curl_fetch_quota(target_url, key)
-                if curl_quota is not None:
-                    quota = curl_quota
-        temp = path.with_suffix(".tmp")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            json.dump({"sampled_at": time.time(), "quota": quota}, stream)
-        os.replace(temp, path)
+            if path.exists() and time.time() - path.stat().st_mtime < 30:
+                return
+            quota = {"status": "unavailable"}
+            target_url = usage_url(base)
+            transport_failed = False
+            try:
+                request = urllib.request.Request(target_url, headers={"Authorization": "Bearer " + key})
+                opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=_ssl_context()))
+                with opener.open(request, timeout=3) as response:
+                    data = response.read(262145)
+                    if len(data) <= 262144:
+                        payload = json.loads(data)
+                        if isinstance(payload, dict) and isinstance(payload.get("oktt"), dict):
+                            quota = payload["oktt"]
+            except urllib.error.HTTPError as exc:
+                quota = {"status": "unavailable", "error": f"HTTP {exc.code}"}
+            except urllib.error.URLError as exc:
+                reason = exc.reason if isinstance(exc.reason, BaseException) else exc
+                quota = {"status": "unavailable", "error": type(reason).__name__}
+                transport_failed = True
+            except (OSError, ValueError) as exc:
+                quota = {"status": "unavailable", "error": type(exc).__name__}
+                transport_failed = True
+            if transport_failed:
+                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                    curl_quota = _curl_fetch_quota(target_url, key)
+                    if curl_quota is not None:
+                        quota = curl_quota
+            temp = path.with_suffix(".tmp")
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"sampled_at": time.time(), "quota": quota}, stream)
+            os.replace(temp, path)
+        finally:
+            _release_file_lock(lock)
 
 
 def owl_quota(base, key):
@@ -457,16 +495,29 @@ def owl_quota(base, key):
     result = {}
     age = float("inf")
     with contextlib.suppress(OSError, ValueError):
-        cached = json.loads(path.read_text())
+        cached = json.loads(path.read_text(encoding="utf-8"))
         age = time.time() - cached["sampled_at"]
         if 0 <= age < 120 and isinstance(cached.get("quota"), dict):
             result = cached["quota"]
     if 0 <= age < 30:
         return result
     # Credentials travel over stdin, never process arguments or output.
+    popen_kwargs = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
     process = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--refresh"],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        **popen_kwargs,
     )
     process.stdin.write(json.dumps({"base": base, "key": key}).encode())
     process.stdin.close()
@@ -494,7 +545,7 @@ def _git_status(cwd):
 
     def run(args):
         return subprocess.check_output(
-            ["git", *args], cwd=cwd, stderr=subprocess.DEVNULL, text=True, timeout=2,
+            ["git", *args], cwd=cwd, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", timeout=2,
         ).strip()
 
     try:
@@ -606,7 +657,7 @@ def _update_json_file(path, mutator):
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = open(str(path) + ".lock", "a+", encoding="utf-8")
         with contextlib.suppress(ImportError, OSError):
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            _acquire_file_lock(lock, nonblocking=False)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -626,6 +677,7 @@ def _update_json_file(path, mutator):
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
         if lock:
+            _release_file_lock(lock)
             lock.close()
 
 
@@ -687,13 +739,24 @@ def _find_codex_binary():
     found = shutil.which("codex")
     if found:
         return found
-    for candidate in (
-        Path.home() / ".local/bin/codex",
-        Path("/opt/homebrew/bin/codex"),
-        Path("/usr/local/bin/codex"),
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    if os.name == "nt":
+        candidates = [
+            Path.home() / ".local/bin/codex.exe",
+            Path.home() / ".local/bin/codex.cmd",
+        ]
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "npm/codex.cmd")
+    else:
+        candidates = [
+            Path.home() / ".local/bin/codex",
+            Path("/opt/homebrew/bin/codex"),
+            Path("/usr/local/bin/codex"),
+        ]
+    for candidate in candidates:
+        with contextlib.suppress(OSError):
+            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+                return str(candidate)
     return ""
 
 
@@ -809,7 +872,7 @@ def _get_width():
         return max(1, int(c) - 4)
     with contextlib.suppress(OSError):
         return max(1, os.get_terminal_size(2).columns - 4)
-    if os.name != "nt":
+    if os.name != "nt" and fcntl is not None:
         with contextlib.suppress(OSError, ImportError):
             import struct
             import termios
@@ -1113,6 +1176,10 @@ def render(payload, cli):
 
 
 def main():
+    if os.name == "nt":
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            with contextlib.suppress(AttributeError, OSError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", choices=("codex", "claude", "agy"), default="claude")
     parser.add_argument("--refresh", action="store_true")

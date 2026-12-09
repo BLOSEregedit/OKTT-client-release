@@ -27,6 +27,10 @@ from oktt import _ssl_context
 SEMVER_RE = re.compile(r"\bv?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 
 
+def _is_windows():
+    return os.name == "nt" or sys.platform == "win32"
+
+
 @dataclass(frozen=True)
 class CliSpec:
     key: str
@@ -39,6 +43,8 @@ class CliSpec:
     supports_wget: bool
     manual_url: str
     manual_hint: str
+    win_install_url: str = ""
+    win_manual_hint: str = ""
 
 
 CLI_SPECS = (
@@ -53,6 +59,8 @@ CLI_SPECS = (
         supports_wget=True,
         manual_url="https://claude.ai/install.sh",
         manual_hint="curl -fsSL https://claude.ai/install.sh | bash",
+        win_install_url="https://claude.ai/install.ps1",
+        win_manual_hint="irm https://claude.ai/install.ps1 | iex",
     ),
     CliSpec(
         key="codex",
@@ -65,6 +73,8 @@ CLI_SPECS = (
         supports_wget=False,
         manual_url="https://github.com/openai/codex/releases",
         manual_hint="curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        win_install_url="https://chatgpt.com/codex/install.ps1",
+        win_manual_hint='powershell -ExecutionPolicy Bypass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
     ),
     CliSpec(
         key="antigravity",
@@ -77,6 +87,8 @@ CLI_SPECS = (
         supports_wget=True,
         manual_url="https://antigravity.google/cli/install.sh",
         manual_hint="curl -fsSL https://antigravity.google/cli/install.sh | bash  # 已安装请运行 agy update",
+        win_install_url="https://antigravity.google/cli/install.ps1",
+        win_manual_hint="irm https://antigravity.google/cli/install.ps1 | iex  # 已安装请运行 agy update",
     ),
     CliSpec(
         key="grok",
@@ -89,6 +101,8 @@ CLI_SPECS = (
         supports_wget=True,
         manual_url="https://x.ai/cli/install.sh",
         manual_hint="curl -fsSL https://x.ai/cli/install.sh | bash",
+        win_install_url="https://x.ai/cli/install.ps1",
+        win_manual_hint="irm https://x.ai/cli/install.ps1 | iex",
     ),
     CliSpec(
         key="kimi",
@@ -101,6 +115,8 @@ CLI_SPECS = (
         supports_wget=False,
         manual_url="https://github.com/MoonshotAI/kimi-code",
         manual_hint="curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+        win_install_url="https://code.kimi.com/kimi-code/install.ps1",
+        win_manual_hint="irm https://code.kimi.com/kimi-code/install.ps1 | iex",
     ),
     CliSpec(
         key="deepseek",
@@ -113,6 +129,8 @@ CLI_SPECS = (
         supports_wget=False,
         manual_url="https://github.com/deepseek-ai/deepseek-harness",
         manual_hint="npm install -g @deepseek-ai/dsh@latest",
+        win_install_url="",
+        win_manual_hint="npm install -g @deepseek-ai/dsh@latest",
     ),
 )
 
@@ -162,9 +180,21 @@ def compare_semver(local_text, remote_text):
 
 def _search_dirs(home=None):
     base = Path(home or Path.home()).expanduser()
+    if _is_windows():
+        dirs = [
+            base / ".local/bin",
+            base / ".kimi-code/bin",
+            base / ".grok/bin",
+            base / ".dsh/bin",
+        ]
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            dirs.append(Path(appdata) / "npm")
+        return tuple(dirs)
     return (
         base / ".local/bin",
         base / ".kimi-code/bin",
+        base / ".grok/bin",
         base / ".dsh/bin",
         Path("/opt/homebrew/bin"),
         Path("/usr/local/bin"),
@@ -176,10 +206,12 @@ def find_cli_binary(command, home=None):
     found = shutil.which(command)
     if found:
         return found
+    suffixes = (".exe", ".cmd", ".bat", "") if _is_windows() else ("",)
     for directory in _search_dirs(home):
-        candidate = directory / command
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        for suffix in suffixes:
+            candidate = directory / (command + suffix)
+            if candidate.is_file() and (_is_windows() or os.access(candidate, os.X_OK)):
+                return str(candidate)
     return ""
 
 
@@ -188,7 +220,7 @@ def detect_local_version(spec, home=None):
     if not binary:
         return "", ""
     try:
-        res = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=4)
+        res = subprocess.run([binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4)
         parsed = parse_semver(res.stdout + "\n" + res.stderr)
         return binary, (parsed[1] if parsed else "")
     except (OSError, subprocess.SubprocessError):
@@ -216,6 +248,8 @@ def _antigravity_platform():
     arch = "arm64" if machine in ("arm64", "aarch64") else "amd64"
     if sys.platform == "darwin":
         return f"darwin_{arch}"
+    if sys.platform == "win32":
+        return f"windows_{arch}"
     musl = any(Path(f"/lib/libc.musl-{a}.so.1").exists() for a in ("x86_64", "aarch64"))
     return f"linux_{arch}_musl" if musl else f"linux_{arch}"
 
@@ -283,11 +317,13 @@ def _inspect_codex_install(binary_path):
     resolved = str(path)
     with contextlib.suppress(OSError):
         resolved = str(path.resolve())
-    if "/packages/standalone/" in resolved:
+    resolved_norm = resolved.replace("\\", "/")
+    path_norm = str(path).replace("\\", "/")
+    if "/packages/standalone/" in resolved_norm:
         return "standalone"
-    if "/Applications/ChatGPT.app" in resolved or "CodexCLI.app" in resolved:
+    if "/Applications/ChatGPT.app" in resolved_norm or "CodexCLI.app" in resolved_norm:
         return "desktop"
-    if any(part in resolved or part in str(path) for part in ("/opt/homebrew", "/usr/local/Cellar", "node_modules")):
+    if any(part in resolved_norm or part in path_norm for part in ("/opt/homebrew", "/usr/local/Cellar", "node_modules")):
         return "package_manager"
     with contextlib.suppress(OSError):
         if path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192:
@@ -398,7 +434,7 @@ def _curl_install_command():
 
 def ensure_curl_available(print_fn=print):
     curl_bin = find_cli_binary("curl")
-    if curl_bin:
+    if curl_bin or _is_windows():
         return curl_bin
     print_fn("未检测到 curl，正在优先安装 curl...")
     cmd = _curl_install_command()
@@ -419,7 +455,35 @@ def ensure_curl_available(print_fn=print):
     return ""
 
 
+def _run_windows_installer(spec, binary_path="", home=None, print_fn=print):
+    if not spec.win_install_url:
+        return False, "该工具暂无官方 Windows 自动脚本"
+    ps_bin = find_cli_binary("pwsh") or find_cli_binary("powershell") or "powershell.exe"
+    env, _ = _installer_options(spec, binary_path=binary_path, home=home)
+    print_fn(f"执行官方 PowerShell 安装脚本: irm {spec.win_install_url} | iex")
+    tmp_path = None
+    try:
+        script_text = _fetch_text(spec.win_install_url, timeout=30)
+        if not script_text.strip():
+            return False, "官方安装脚本内容为空"
+        fd, tmp_path = tempfile.mkstemp(prefix="oktt-inst-", suffix=".ps1")
+        with os.fdopen(fd, "w", encoding="utf-8-sig") as stream:
+            stream.write(script_text)
+        inst = subprocess.run([ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp_path], env=env)
+        if inst.returncode != 0:
+            return False, f"官方安装脚本返回非零状态 ({inst.returncode})"
+        return True, ""
+    except (OSError, urllib.error.URLError, ssl.SSLError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+
+
 def _run_official_installer(spec, curl_bin, binary_path="", home=None, print_fn=print):
+    if _is_windows():
+        return _run_windows_installer(spec, binary_path=binary_path, home=home, print_fn=print_fn)
     wget_bin = find_cli_binary("wget") if spec.supports_wget else ""
     downloader = None
     if curl_bin:
@@ -433,7 +497,7 @@ def _run_official_installer(spec, curl_bin, binary_path="", home=None, print_fn=
     env, extra_args = _installer_options(spec, binary_path=binary_path, home=home)
     print_fn(f"执行官方安装脚本: {tool_label} -fsSL {spec.install_url} | {spec.install_shell}")
     try:
-        dl = subprocess.run(downloader, capture_output=True, text=True, timeout=30)
+        dl = subprocess.run(downloader, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if dl.returncode != 0 or not dl.stdout.strip():
             return False, (dl.stderr.strip() or f"{tool_label} 下载脚本失败 (exit {dl.returncode})")
         inst = subprocess.run([shell_bin, "-s", *extra_args], input=dl.stdout, text=True, env=env)
@@ -463,8 +527,9 @@ def execute_cli_actions(selected_items, home=None, print_fn=print):
     manual_items = []
     for item in selected_items:
         spec = item.spec
+        installer_url = spec.win_install_url if _is_windows() else spec.install_url
         print_fn(f"\n==> 处理 {spec.name} ({spec.command}) ...")
-        if not spec.install_url and not spec.update_cmd:
+        if not installer_url and not spec.update_cmd:
             print_fn(f"✗ {spec.name} 官方仅提供手动安装方式，请在最后按官方指引处理。")
             manual_items.append(item)
             continue
@@ -475,10 +540,10 @@ def execute_cli_actions(selected_items, home=None, print_fn=print):
                 ok, reason = _run_official_installer(spec, curl_bin, binary_path=item.binary, home=home, print_fn=print_fn)
             else:
                 ok, reason = _run_official_update(item, print_fn=print_fn)
-                if not ok and spec.install_url and _is_user_owned_binary(item.binary, home=home):
+                if not ok and installer_url and _is_user_owned_binary(item.binary, home=home):
                     print_fn(f"官方自更新未完成（{reason}），改用官方安装脚本原地升级...")
                     ok, reason = _run_official_installer(spec, curl_bin, binary_path=item.binary, home=home, print_fn=print_fn)
-                elif ok and spec.install_url and item.remote_version and _is_user_owned_binary(item.binary, home=home):
+                elif ok and installer_url and item.remote_version and _is_user_owned_binary(item.binary, home=home):
                     _, mid_ver = detect_local_version(spec, home=home)
                     mid_cmp = compare_semver(mid_ver, item.remote_version) if mid_ver else None
                     if mid_cmp is not None and mid_cmp < 0:
@@ -554,10 +619,16 @@ def discover_rule_targets(home=None, environ=None):
         "deepseek": "AGENTS.md",
         "opencode": "AGENTS.md",
     }
-    for settings_path in (
+    one_paths = [
         base / "Library/Application Support/One/settings.json",
         base / ".config/One/settings.json",
-    ):
+        base / "AppData/Roaming/One/settings.json",
+    ]
+    for env_key in ("APPDATA", "LOCALAPPDATA"):
+        val = env.get(env_key)
+        if val:
+            one_paths.append(Path(val).expanduser() / "One/settings.json")
+    for settings_path in one_paths:
         if not settings_path.is_file():
             continue
         with contextlib.suppress(OSError, ValueError):
@@ -607,13 +678,35 @@ def _file_digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _is_valid_target_link(target, source):
-    if not target.is_symlink():
-        return False
+def _is_valid_target_link(target, source, *, allow_copy=False):
+    if target.is_symlink():
+        try:
+            return target.resolve() == source.resolve() and target.is_file()
+        except OSError:
+            return False
+    if _is_windows() and target.is_file():
+        with contextlib.suppress(OSError):
+            if os.path.samefile(target, source):
+                return True
+        if allow_copy:
+            with contextlib.suppress(OSError):
+                return target.read_bytes() == source.read_bytes()
+    return False
+
+
+def _link_rule_target(source, target):
     try:
-        return target.resolve() == source.resolve() and target.is_file()
+        os.symlink(str(source), str(target))
+        return "symlink"
     except OSError:
-        return False
+        if not _is_windows():
+            raise
+    try:
+        os.link(str(source), str(target))
+        return "hardlink"
+    except OSError:
+        shutil.copy2(source, target)
+        return "copy"
 
 
 def _choose_rule_source(source, targets, home, input_fn, print_fn):
@@ -734,6 +827,7 @@ def sync_global_rules(home=None, environ=None, input_fn=input, print_fn=print):
                 if os.path.exists(tmp):
                     os.unlink(tmp)
 
+        modes = {}
         for target in targets:
             if _is_valid_target_link(target, source):
                 continue
@@ -742,16 +836,22 @@ def sync_global_rules(home=None, environ=None, input_fn=input, print_fn=print):
             target.parent.mkdir(parents=True, exist_ok=True)
             if os.path.lexists(target):
                 target.unlink()
-            os.symlink(str(source), str(target))
+            modes[target] = _link_rule_target(source, target)
 
-        # Validate every target symlink before removing the temporary backup.
+        # Validate every target before removing the temporary backup.
         expected = source.read_bytes()
         for target in targets:
-            if not _is_valid_target_link(target, source) or target.read_bytes() != expected:
+            allow_copy = modes.get(target) == "copy"
+            if not _is_valid_target_link(target, source, allow_copy=allow_copy) or target.read_bytes() != expected:
                 raise OSError(f"软链校验失败: {target}")
 
         shutil.rmtree(backup_root)
-        print_fn(f"\n✓ 全局规则软链已同步并校验通过（{len(targets)} 处指向 {source}，已清理临时备份；Kimi Code 原生直读）")
+        mode_note = ""
+        if "copy" in modes.values():
+            mode_note = "；Windows 无软链权限已退化为文件复制（建议开启开发者模式）"
+        elif "hardlink" in modes.values():
+            mode_note = "；Windows 已通过硬链接同步（无需管理员权限，修改源文件即时生效）"
+        print_fn(f"\n✓ 全局规则已同步并校验通过（{len(targets)} 处指向 {source}，已清理临时备份；Kimi Code 原生直读{mode_note}）")
         for target in targets:
             print_fn(f"  ✓ {target} -> {source}")
         return 0
@@ -809,7 +909,8 @@ def run_cli_command(options, home=None, environ=None, input_fn=input, print_fn=p
                 if manual_items:
                     print_fn("\n以下工具未能通过官方脚本自动完成，请使用官方地址/命令自行处理：")
                     for item in manual_items:
-                        print_fn(f"  - {item.spec.name}: {item.spec.manual_hint}  ({item.spec.manual_url})")
+                        hint = item.spec.win_manual_hint if _is_windows() and item.spec.win_manual_hint else item.spec.manual_hint
+                        print_fn(f"  - {item.spec.name}: {hint}  ({item.spec.manual_url})")
 
             return sync_global_rules(home=home, environ=environ, input_fn=input_fn, print_fn=print_fn)
     except (KeyboardInterrupt, EOFError):
@@ -998,15 +1099,12 @@ def run_oktt_update(prefix, current_version, options, *, home=None, input_fn=inp
                 raise ValueError("下载的安装包格式无效") from exc
 
             print_fn("SHA-256 校验通过，正在原地升级...")
-            res = subprocess.run([sys.executable, str(zip_path)], capture_output=True, text=True)
+            res = subprocess.run([sys.executable, str(zip_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
             if res.returncode != 0:
                 detail = (res.stderr or res.stdout or "").strip()
                 raise OSError(detail or f"安装程序退出码 {res.returncode}")
         print_fn(f"✓ OKTT 已升级到 {remote_ver}。")
         return 0
-    except (KeyboardInterrupt, EOFError):
-        print_fn("\n已取消。")
-        return 130
     except (KeyboardInterrupt, EOFError):
         print_fn("\n已取消。")
         return 130

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install an isolated OKTT executable without changing existing CLI settings."""
 import argparse
-import fcntl
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -9,9 +9,65 @@ import os
 from pathlib import Path
 import shutil
 import shlex
+import subprocess
 import sys
 import copy
 import tempfile
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+
+def _is_windows():
+    return os.name == "nt"
+
+
+def join_command(argv):
+    return subprocess.list2cmdline(argv) if _is_windows() else shlex.join(argv)
+
+
+def launcher_filename():
+    return "oktt.cmd" if _is_windows() else "oktt"
+
+
+@contextmanager
+def install_lock(parent_dir):
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    if not _is_windows() and fcntl is not None:
+        descriptor = os.open(parent_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(descriptor)
+        return
+    lock_path = parent_dir / ".oktt.lock"
+    with open(lock_path, "a+b") as stream:
+        if msvcrt is not None:
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b"0")
+                stream.flush()
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise BlockingIOError("another OKTT installation is in progress") from exc
+        try:
+            yield
+        finally:
+            if msvcrt is not None:
+                try:
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 def write_json(path, data):
@@ -19,7 +75,7 @@ def write_json(path, data):
         raise ValueError("configuration symlink refused")
     fd, temporary = tempfile.mkstemp(prefix=".oktt-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream, indent=2)
             stream.write("\n")
             stream.flush()
@@ -34,10 +90,10 @@ def configure(prefix, cli, directory, replace=False, dry_run=False):
     path = directory / ("hooks.json" if cli == "codex" else "settings.json")
     if path.is_symlink():
         raise ValueError("configuration symlink refused")
-    original = json.loads(path.read_text()) if path.exists() else {}
+    original = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if not isinstance(original, dict):
         raise ValueError("invalid CLI configuration")
-    command = shlex.join([sys.executable, str(prefix / "oktt.py"), "--cli", cli])
+    command = join_command([sys.executable, str(prefix / "oktt.py"), "--cli", cli])
     if cli == "codex":
         hooks = original.setdefault("hooks", {})
         previous_exists = "Stop" in hooks
@@ -97,7 +153,7 @@ def upsert_configuration(manifest, record):
 
 def unconfigure(record):
     path = Path(record["path"])
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     container = data.get("hooks", {}) if record["key"] == "Stop" else data
     if container.get(record["key"]) != record["installed"]:
         raise ValueError("CLI configuration has local modifications")
@@ -144,7 +200,7 @@ def installed_manifest(target):
     manifest_path = target / "manifest.json"
     if manifest_path.is_symlink():
         raise ValueError("manifest symlink refused")
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     files = {k: v for k, v in manifest.items() if k not in ("configuration", "configurations", "launcher")}
     v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py"}
     v2_files = set(FILES) - {"cli_tools.py"}
@@ -155,6 +211,7 @@ def installed_manifest(target):
         v1_files | {"oktt", "LICENSE"},
         v2_files | {"oktt", "LICENSE"},
         set(FILES) | {"oktt", "LICENSE"},
+        set(FILES) | {"oktt.cmd", "LICENSE"},
     )
     if set(files) not in supported:
         raise ValueError("invalid installation manifest")
@@ -170,14 +227,41 @@ def installed_manifest(target):
 
 
 def launch_command(target):
+    if _is_windows():
+        cmd = subprocess.list2cmdline([sys.executable, "-B", str(target / "sync_instances.py")])
+        return f"@echo off\r\n{cmd} %*\r\n".encode("utf-8")
     return ("#!/bin/sh\nexec " + shlex.join([sys.executable, "-B", str(target / "sync_instances.py")]) + ' "$@"\n').encode()
 
 
 def check_launcher(path, target):
+    if _is_windows():
+        if not path.exists() and not path.is_symlink():
+            return
+        if path.is_file() and not path.is_symlink():
+            own_file = target / launcher_filename()
+            data = path.read_bytes()
+            if (own_file.is_file() and data == own_file.read_bytes()) or str(target / "sync_instances.py").encode("utf-8") in data:
+                return
+        raise ValueError("oktt command already exists")
     if path.is_symlink() and path.readlink() == target / "oktt":
         return
     if path.exists() or path.is_symlink():
         raise ValueError("oktt command already exists")
+
+
+def install_managed_launcher(launcher, target):
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    if _is_windows():
+        fd, temporary = tempfile.mkstemp(prefix=".oktt-cmd-", dir=launcher.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(launch_command(target))
+            os.replace(temporary, launcher)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    elif not launcher.is_symlink():
+        launcher.symlink_to(target / "oktt")
 
 
 def remove_instances(target):
@@ -203,12 +287,8 @@ def main():
     parser.add_argument("--replace-existing", action="store_true")
     args = parser.parse_args()
     args.prefix.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(args.prefix.parent, os.O_RDONLY)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with install_lock(args.prefix.parent):
         perform_install(args)
-    finally:
-        os.close(descriptor)
 
 
 def perform_install(args):
@@ -219,7 +299,8 @@ def perform_install(args):
     target = args.prefix.resolve()
     default_target = Path.home() / ".local/share/oktt"
     managed_launcher = target == default_target.resolve()
-    launcher = Path.home() / ".local/bin/oktt"
+    bin_name = launcher_filename()
+    launcher = Path.home() / ".local/bin" / bin_name
     if args.uninstall:
         manifest = installed_manifest(target)
         if manifest.get("launcher"):
@@ -228,8 +309,11 @@ def perform_install(args):
         for record in reversed(manifest_configurations(manifest)):
             if record.get("active", True):
                 unconfigure(record)
-        if manifest.get("launcher") and launcher.is_symlink():
-            launcher.unlink()
+        if manifest.get("launcher"):
+            if _is_windows() and (launcher.is_file() or launcher.is_symlink()):
+                launcher.unlink()
+            elif not _is_windows() and launcher.is_symlink():
+                launcher.unlink()
         shutil.rmtree(target)
         print("OKTT removed")
         return
@@ -249,7 +333,7 @@ def perform_install(args):
         if managed_launcher:
             contents = {name: Path(__file__).with_name(name).read_bytes() for name in FILES}
             contents["LICENSE"] = OKTT_LICENSE.encode()
-            contents["oktt"] = launch_command(target)
+            contents[bin_name] = launch_command(target)
             replacement = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
             needs_upgrade = any(manifest.get(name) != digest for name, digest in replacement.items()) or manifest.get("launcher") != str(launcher)
             if needs_upgrade:
@@ -263,7 +347,8 @@ def perform_install(args):
                 try:
                     for name, data in contents.items():
                         (staged / name).write_bytes(data)
-                    (staged / "oktt").chmod(0o700)
+                    if not _is_windows():
+                        (staged / bin_name).chmod(0o700)
                     for name in ("instances.json",):
                         if (target / name).exists():
                             shutil.copy2(target / name, staged / name)
@@ -280,9 +365,7 @@ def perform_install(args):
                         shutil.rmtree(staged)
                 manifest = replacement
                 upgraded = True
-            launcher.parent.mkdir(parents=True, exist_ok=True)
-            if not launcher.is_symlink():
-                launcher.symlink_to(target / "oktt")
+            install_managed_launcher(launcher, target)
         if args.configure:
             record = configure(target, args.configure, config_home, args.replace_existing)
             try:
@@ -309,14 +392,15 @@ def perform_install(args):
             (target / name).write_bytes(content)
             manifest[name] = hashlib.sha256(content).hexdigest()
         command = launch_command(target)
-        (target / "oktt").write_bytes(command)
-        (target / "oktt").chmod(0o700)
-        manifest["oktt"] = hashlib.sha256(command).hexdigest()
+        (target / bin_name).write_bytes(command)
+        if not _is_windows():
+            (target / bin_name).chmod(0o700)
+        manifest[bin_name] = hashlib.sha256(command).hexdigest()
         if managed_launcher:
             manifest["launcher"] = str(launcher)
         if args.configure:
             upsert_configuration(manifest, configure(target, args.configure, args.config_home.resolve(), args.replace_existing))
-        with open(target / "manifest.json", "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+        with open(target / "manifest.json", "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             json.dump(manifest, stream)
     except (OSError, ValueError, TypeError, KeyError):
         for record in reversed(manifest_configurations(manifest)):
@@ -325,16 +409,24 @@ def perform_install(args):
         raise
 
     if managed_launcher:
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.symlink_to(target / "oktt")
+        install_managed_launcher(launcher, target)
         print("OKTT installed. Run oktt to enable instances.")
         if str(launcher.parent) not in os.get_exec_path():
-            print("Add ~/.local/bin to PATH, or run ~/.local/bin/oktt.")
+            if _is_windows():
+                print(f"Add {launcher.parent} to PATH, or run {launcher}.")
+            else:
+                print("Add ~/.local/bin to PATH, or run ~/.local/bin/oktt.")
     else:
-        print(str(target / "oktt"))
+        print(str(target / bin_name))
 
 
 if __name__ == "__main__":
+    if _is_windows():
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError):
+                pass
     try:
         main()
     except (OSError, ValueError) as error:

@@ -1,16 +1,33 @@
 #!/usr/bin/env python3
 """Run Token Tracker commands and synchronize CLI hooks and status lines for OKTT."""
 import copy
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
 from zipimport import zipimporter
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+
+def _is_windows():
+    return os.name == 'nt'
+
+
+def join_command(argv):
+    return subprocess.list2cmdline(argv) if _is_windows() else shlex.join(argv)
 
 
 def write_json(path, data):
@@ -18,7 +35,7 @@ def write_json(path, data):
         raise ValueError('configuration symlink refused')
     fd, temporary = tempfile.mkstemp(prefix='.oktt-', dir=path.parent)
     try:
-        with os.fdopen(fd, 'w') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write('\n')
             stream.flush()
@@ -31,27 +48,65 @@ def write_json(path, data):
 
 @contextmanager
 def instance_lock(prefix):
-    fd = os.open(prefix.parent, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    if not _is_windows() and fcntl is not None:
+        fd = os.open(prefix.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+        return
+    lock_path = prefix.parent / '.oktt.lock'
+    with open(lock_path, 'a+b') as stream:
+        if msvcrt is not None:
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b'0')
+                stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if msvcrt is not None:
+                try:
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 def _sanitize_label(label):
     return ''.join(c for c in str(label) if c.isprintable())[:80]
 
 
-def _load_one_accounts(home):
-    accounts = []
-    for settings in (
+def _one_settings_paths(home):
+    candidates = [
         home / 'Library/Application Support/One/settings.json',
         home / '.config/One/settings.json',
-    ):
+        home / 'AppData/Roaming/One/settings.json',
+    ]
+    for env_key in ('APPDATA', 'LOCALAPPDATA'):
+        val = os.environ.get(env_key)
+        if val:
+            candidates.append(Path(val).expanduser() / 'One/settings.json')
+    unique = []
+    seen = set()
+    for path in candidates:
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def _load_one_accounts(home):
+    accounts = []
+    for settings in _one_settings_paths(home):
         if not settings.exists():
             continue
-        value = json.loads(settings.read_text())
+        value = json.loads(settings.read_text(encoding='utf-8'))
         if not isinstance(value, dict):
             raise ValueError('invalid One settings')
         items = value.get('agent_accounts', [])
@@ -170,7 +225,7 @@ def discover_instances():
 def read_hooks(path):
     if path.is_symlink():
         raise ValueError('configuration symlink refused')
-    data = json.loads(path.read_text()) if path.exists() else {}
+    data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
         raise ValueError('invalid hooks')
     stops = data.get('hooks', {}).get('Stop', [])
@@ -188,7 +243,7 @@ def read_hooks(path):
 def read_settings(path):
     if path.is_symlink():
         raise ValueError('configuration symlink refused')
-    data = json.loads(path.read_text()) if path.exists() else {}
+    data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     if not isinstance(data, dict):
         raise ValueError('invalid settings')
     return data
@@ -236,7 +291,7 @@ def load_state(prefix):
     path = prefix / 'instances.json'
     if path.is_symlink():
         raise ValueError('instance state symlink refused')
-    state = json.loads(path.read_text()) if path.exists() else {'records': {}}
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'records': {}}
     if not isinstance(state, dict) or not isinstance(state.get('records'), dict):
         raise ValueError('invalid instance state')
     return state
@@ -264,7 +319,7 @@ def _sync_codex_instance(prefix, state, directory, label):
                 print(f'{label} 的 Hook 已更改或移除，跳过。')
                 return 0
         else:
-            command = shlex.join([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'])
+            command = join_command([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'])
             handler = {'type': 'command', 'command': command, 'timeout': 10}
             if any(h == handler for g in stops for h in g['hooks']):
                 return 0
@@ -318,7 +373,7 @@ def _sync_statusline_instance(prefix, state, cli, directory, label):
                 print(f'{label} 的 statusLine 已更改或移除，跳过。')
                 return 0
         else:
-            command = shlex.join([sys.executable, str(prefix / 'oktt.py'), '--cli', cli])
+            command = join_command([sys.executable, str(prefix / 'oktt.py'), '--cli', cli])
             handler = {'type': 'command', 'command': command}
             if 'statusLine' in data:
                 existing = data.get('statusLine')
@@ -498,7 +553,7 @@ def show_status(cli, agents):
         cli.get_console().print(line, markup=False)
 
 
-OKTT_VERSION = '1.0.2-tt0.5.9'
+OKTT_VERSION = '1.1.0-tt0.5.9'
 
 COMMAND_GUIDE = """OKTT 命令
   oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
@@ -559,6 +614,12 @@ def run_command(prefix, cli, argv):
 
 
 def main():
+    if _is_windows():
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except (AttributeError, OSError):
+                pass
     prefix = Path(__file__).resolve().parent
     argv = sys.argv[1:]
     sync_status = 0

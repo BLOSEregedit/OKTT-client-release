@@ -9,7 +9,7 @@ from sync_instances import (
 
 def configuration_value(record):
     path = Path(record['path'])
-    value = json.loads(path.read_text()) if path.exists() else {}
+    value = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     if not isinstance(value, dict):
         raise ValueError('invalid CLI configuration')
     container = value.get('hooks', {}) if record['key'] == 'Stop' else value
@@ -56,7 +56,7 @@ def enable_explicit(prefix, manifest):
             raise ValueError('原状态栏配置已更改，请先核对后重新配置。')
     for record in pending:
         path = Path(record['path'])
-        value = json.loads(path.read_text()) if path.exists() else {}
+        value = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
         container = value.setdefault('hooks', {}) if record['key'] == 'Stop' else value
         container[record['key']] = record['installed']
         write_json(path, value)
@@ -87,7 +87,7 @@ def run_management(prefix, cli, command, args):
     if args:
         raise ValueError(f'{command} 不接受额外参数。')
     with instance_lock(prefix):
-        manifest = json.loads((prefix / 'manifest.json').read_text())
+        manifest = json.loads((prefix / 'manifest.json').read_text(encoding='utf-8'))
         if command == 'unsetup':
             state = load_state(prefix)
             state['enabled'] = False

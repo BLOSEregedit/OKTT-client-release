@@ -418,6 +418,65 @@ class CliToolsTests(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("不支持参数", bad.stderr)
 
+    def test_windows_powershell_installer_and_hardlink_copy_fallbacks(self):
+        spec = next(s for s in cli_tools.CLI_SPECS if s.key == "claude")
+        executed = []
+        captured_script = {}
+
+        def fake_ps_run(cmd, **kwargs):
+            executed.append((cmd, kwargs.get("env")))
+            script_file = Path(cmd[-1])
+            captured_script["exists_during_run"] = script_file.is_file()
+            captured_script["bytes"] = script_file.read_bytes()
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        logs = []
+        with patch.object(cli_tools, "_is_windows", return_value=True), \
+             patch.object(cli_tools.sys, "platform", "win32"), \
+             patch.object(cli_tools, "find_cli_binary", side_effect=lambda c, home=None: "C:\\Windows\\pwsh.exe" if c == "pwsh" else ""), \
+             patch.object(cli_tools, "_fetch_text", return_value="Write-Host 'ok'\n"), \
+             patch.object(cli_tools.subprocess, "run", side_effect=fake_ps_run):
+            self.assertTrue(cli_tools._antigravity_platform().startswith("windows_"))
+            ok, reason = cli_tools._run_official_installer(spec, "", home=self.home, print_fn=logs.append)
+        self.assertTrue(ok, reason)
+        self.assertTrue(captured_script["exists_during_run"])
+        self.assertTrue(captured_script["bytes"].startswith(b"\xef\xbb\xbfWrite-Host"))
+        self.assertEqual(executed[0][0][:4], ["C:\\Windows\\pwsh.exe", "-NoProfile", "-ExecutionPolicy", "Bypass"])
+        self.assertFalse(Path(executed[0][0][-1]).exists())
+
+        # Windows rule sync: when symlink fails with WinError 1314, fall back to NTFS hardlink.
+        source = self.home / ".agents/AGENTS.md"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("# Win Global Rules\n", encoding="utf-8")
+        appdata = self.home / "AppData/Roaming"
+        one = appdata / "One/settings.json"
+        one.parent.mkdir(parents=True, exist_ok=True)
+        iso_codex = self.home / ".codex-win"
+        iso_codex.mkdir()
+        one.write_text(json.dumps({"agent_accounts": [{"agent_kind": "codex", "config_dir": str(iso_codex)}]}), encoding="utf-8")
+        win_env = {**self.env, "APPDATA": str(appdata)}
+
+        hl_logs = []
+        with patch.object(cli_tools, "_is_windows", return_value=True), \
+             patch("cli_tools.os.symlink", side_effect=OSError(1314, "privilege not held")):
+            rc = cli_tools.sync_global_rules(home=self.home, environ=win_env, input_fn=lambda _: "", print_fn=hl_logs.append)
+        self.assertEqual(rc, 0, "\n".join(hl_logs))
+        self.assertIn("硬链接", "\n".join(hl_logs))
+        self.assertTrue(os.path.samefile(iso_codex / "AGENTS.md", source))
+        self.assertTrue(os.path.samefile(self.home / ".claude/CLAUDE.md", source))
+
+        # When both symlink and hardlink fail (cross-drive), fall back to copy cleanly.
+        copy_target = self.home / ".agy-copy"
+        copy_target.mkdir()
+        copy_logs = []
+        with patch.object(cli_tools, "_is_windows", return_value=True), \
+             patch("cli_tools.os.symlink", side_effect=OSError(1314, "privilege not held")), \
+             patch("cli_tools.os.link", side_effect=OSError(18, "cross-device link")):
+            rc2 = cli_tools.sync_global_rules(home=self.home, environ=win_env, input_fn=lambda _: "", print_fn=copy_logs.append)
+        self.assertEqual(rc2, 0, "\n".join(copy_logs))
+        self.assertIn("文件复制", "\n".join(copy_logs))
+        self.assertEqual((copy_target / "GEMINI.md").read_text(encoding="utf-8"), "# Win Global Rules\n")
+
 
 if __name__ == "__main__":
     unittest.main()

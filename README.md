@@ -1,23 +1,29 @@
 # OKTT 客户端
 
-OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.0.2-tt0.5.9`，基于上游 `v0.5.9`。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
+OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.1.0-tt0.5.9`，基于上游 `v0.5.9`，单包跨平台支持 macOS、Linux 与 Windows 10/11。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
 
 OKTT 新增 Codex（含新版真彩支持）、Claude Code 和 AGY 的独立状态栏与额度展示、CC Switch 用量卡片、三端及隔离实例自动接入、`oktt cli` 主流 AI CLI 检测升级与全局规则软链同步，以及 `oktt update` 客户端原地升级。运行 `oktt` 会先自动发现并接入 Codex、Claude Code 和 AGY 新实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号采用 `X.Y.Z-tt<基线版本>` 规则，前半段随 OKTT 自有功能独立演进，后半段绑定实际采用并通过验证的 TT 基线版本。
 
 ## 安装与升级
 
-适用于 macOS 和 Linux，需要 Python 3.11 或更高版本。在下载目录任选一行运行，升级时重跑同一行。下载文件名为 `oktt-client.zip`。[正式发行包和 SHA-256 校验文件](https://github.com/BLOSEregedit/OKTT-client-release/releases/latest)
+适用于 macOS、Linux 和 Windows 10/11（Windows 建议配合 Windows Terminal），需要 Python 3.11 或更高版本。三端共用同一份 `oktt-client.zip`，在下载目录任选一行运行；装好后升级可直接执行 `oktt update`。[正式发行包和 SHA-256 校验文件](https://github.com/BLOSEregedit/OKTT-client-release/releases/latest)
 
-使用 curl：
+macOS / Linux（curl）：
 
 ```sh
 curl -fL -o oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/releases/latest/download/oktt-client.zip && python3 oktt-client.zip
 ```
 
-使用 wget：
+macOS / Linux（wget）：
 
 ```sh
 wget -O oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/releases/latest/download/oktt-client.zip && python3 oktt-client.zip
+```
+
+Windows 10/11（PowerShell）：
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/BLOSEregedit/OKTT-client-release/releases/latest/download/oktt-client.zip -OutFile oktt-client.zip; python oktt-client.zip
 ```
 
 ## 使用
@@ -28,7 +34,7 @@ wget -O oktt-client.zip https://github.com/BLOSEregedit/OKTT-client-release/rele
 
 ## 命令
 
-本节对应 `v1.0.2-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
+本节对应 `v1.1.0-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
 
 | 命令 | 用途 |
 | --- | --- |
