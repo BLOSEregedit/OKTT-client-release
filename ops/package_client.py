@@ -12,6 +12,7 @@ FILES = (
     'client/README.md', 'client/__main__.py', 'client/install.py',
     'client/oktt.py', 'client/sync_instances.py', 'client/cc-switch.js',
     'client/import_card.py', 'client/daily_runtime.zip', 'client/tt_setup.py',
+    'client/cli_tools.py',
 )
 
 

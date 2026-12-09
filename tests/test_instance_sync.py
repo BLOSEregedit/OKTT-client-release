@@ -180,15 +180,10 @@ class InstanceSyncTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((directory / 'hooks.json').read_bytes(), before)
 
-    def test_two_instances_reuse_tt_and_restore_mixed_hooks(self):
+    def test_two_instances_coexist_with_tt_and_render_independently(self):
         script = self.home / '.config/token-tracker/codex-statusline.py'
         script.parent.mkdir(parents=True)
-        script.write_text(
-            'import json, os\n'
-            'from pathlib import Path\n'
-            'print(json.dumps({"systemMessage": "Total: " + '
-            'Path(os.environ["CODEX_HOME"]).name + "\\nCtx 20%"}))\n'
-        )
+        script.write_text('raise AssertionError("OKTT must not execute external TT hook")\n')
         command = shlex.join([sys.executable, str(script)])
         first = self.instance('codex-ok')
         second = self.instance('codex-12')
@@ -201,16 +196,33 @@ class InstanceSyncTests(unittest.TestCase):
         self.install()
         self.run_command(['oktt'])
         for directory in (first, second):
+            self.assertIn(command, self.commands(directory))
+            self.assertEqual(sum('oktt.py' in cmd for cmd in self.commands(directory)), 1)
+            transcript = directory / 'session.jsonl'
+            now = datetime.now(timezone.utc).isoformat()
+            transcript.write_text('\n'.join(json.dumps(r) for r in [
+                {'timestamp': now, 'type': 'session_meta', 'payload': {'id': directory.name, 'cwd': str(self.cwd), 'model_provider': 'openai'}},
+                {'timestamp': now, 'type': 'turn_context', 'payload': {'turn_id': 't1', 'model': 'gpt-4o', 'effort': 'medium'}},
+                {'timestamp': now, 'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+                    'model_context_window': 200000,
+                    'last_token_usage': {'input_tokens': 40000},
+                    'total_token_usage': {'input_tokens': 40000, 'output_tokens': 1000, 'total_tokens': 41000},
+                }}},
+            ]))
             result = subprocess.run(
                 [sys.executable, str(self.prefix / 'oktt.py'), '--cli', 'codex'],
-                input='{}', env={**self.env, 'CODEX_HOME': str(directory)},
+                input=json.dumps({'transcript_path': str(transcript), 'turn_id': 't1'}),
+                env={**self.env, 'CODEX_HOME': str(directory)},
                 cwd=self.cwd, text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             message = json.loads(result.stdout)['systemMessage']
-            self.assertIn('Total: ' + directory.name, message)
-            self.assertIn('Ctx 20%', message)
-            self.assertNotIn(command, self.commands(directory))
+            self.assertTrue(message.startswith('\n'))
+            self.assertIn('Total: 41k', message)
+            self.assertIn('Model: gpt-4o medium', message)
+            self.assertIn('200k Ctx', message)
+            self.assertIn('20%', message)
+            self.assertNotIn('20.0%', message)
             config = directory / 'hooks.json'
             value = json.loads(config.read_text())
             value['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'later-hook'}]})

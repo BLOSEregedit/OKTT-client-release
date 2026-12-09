@@ -43,14 +43,10 @@ def configure(prefix, cli, directory, replace=False, dry_run=False):
         if stops and not replace:
             raise ValueError("Stop hook already configured")
         previous = copy.deepcopy(stops) if "Stop" in original.get("hooks", {}) else None
-        kept = []
         for group in stops:
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
                 raise ValueError("invalid existing Stop group")
-            handlers = [h for h in group.get("hooks", []) if not any(token in h.get("command", "") for token in ("token-tracker", "codex-statusline.py"))]
-            if handlers:
-                kept.append({**group, "hooks": handlers})
-        installed = kept + [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]
+        installed = copy.deepcopy(stops) + [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]
         hooks["Stop"] = installed
         key = "Stop"
     else:
@@ -107,7 +103,7 @@ SOFTWARE.
 """
 
 
-FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py")
+FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py", "cli_tools.py")
 
 
 def installed_manifest(target):
@@ -118,9 +114,16 @@ def installed_manifest(target):
         raise ValueError("manifest symlink refused")
     manifest = json.loads(manifest_path.read_text())
     files = {k: v for k, v in manifest.items() if k not in ("configuration", "launcher")}
-    previous = (set(FILES) - {"tt_setup.py"}) | {"oktt"}
-    supported = ({"oktt.py", "cc-switch.js"}, previous - {"daily_runtime.zip"},
-                 previous, previous | {"LICENSE"}, set(FILES) | {"oktt", "LICENSE"})
+    v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py"}
+    v2_files = set(FILES) - {"cli_tools.py"}
+    supported = (
+        {"oktt.py", "cc-switch.js"},
+        (v1_files - {"daily_runtime.zip"}) | {"oktt"},
+        v1_files | {"oktt"},
+        v1_files | {"oktt", "LICENSE"},
+        v2_files | {"oktt", "LICENSE"},
+        set(FILES) | {"oktt", "LICENSE"},
+    )
     if set(files) not in supported:
         raise ValueError("invalid installation manifest")
     allowed = set(files) | {"manifest.json"}

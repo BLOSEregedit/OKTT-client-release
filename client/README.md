@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v0.5.9.post1 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、One 实例接入及 CC Switch 卡片。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.0.0-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，复用其报表、主题与侧边栏，增加 OKTT 额度展示、One 实例接入、CC Switch 卡片及 `oktt cli` 工具管理。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -20,7 +20,7 @@ python3 oktt-client.zip
 oktt
 ```
 
-命令先检查默认 Codex 目录、当前的 `CODEX_HOME` 和 One 登记的 Codex 实例，给新实例接入 OKTT，随后显示 TT 的 daily 用量报表。即使没有新增实例，也会显示报表。程序保留 One 和其他业务 Hook，跳过已接入或已手动移除 OKTT Hook 的实例。Codex 提示审阅时，在对应实例中打开 `/hooks` 确认。
+命令先检查默认 Codex 目录、当前的 `CODEX_HOME` 和 One 登记的 Codex 实例，给新实例接入 OKTT，随后显示 TT 的 daily 用量报表。即使没有新增实例，也会显示报表。程序保留原版 TT、One 和其他业务 Hook，跳过已接入或已手动移除 OKTT Hook 的实例。Codex 提示审阅时，在对应实例中打开 `/hooks` 确认。
 
 安装包自带 TT 0.5.9 的报表组件，无需另装 TT。daily 沿用原版的主题、统计口径和热力图。Codex 用量来自当前 `CODEX_HOME`（默认 `~/.codex`）；One 的实例清单用于接入 Hook。要单独查看某个 Codex 实例的数据，可以在该实例的环境里运行 `oktt`。
 
@@ -43,6 +43,7 @@ oktt
 | `oktt theme list` | 列出可用主题 |
 | `oktt theme preview nord` | 预览指定主题 |
 | `oktt theme set nord` | 保存指定主题 |
+| `oktt cli` | 检测并按官方脚本升级/安装主流 AI CLI，同步全局规则软链 |
 | `oktt setup` | 启用 OKTT 接入 |
 | `oktt unsetup` | 停用 OKTT 接入并恢复此前配置 |
 | `oktt --version` | 查看 OKTT 和上游 TT 版本 |
@@ -56,6 +57,8 @@ oktt
 
 `oktt setup` 启用 Codex 默认目录、当前 `CODEX_HOME` 和 One 已登记实例的 OKTT Hook，并恢复本安装登记的 Claude Code／AGY 状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
 
+`oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，未安装优先确保 `curl` 后走官方脚本（无 `curl`/`wget` 脚本如 `dsh` 或失败项在末尾输出官方安装指引）；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件软链至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建软链），校验有效后自动删除本次临时备份。
+
 主题设置沿用 TT 的主题配置与预览，影响后续报表。`oktt sidebar` 提供原版侧边栏面板；原版 `$tt-sidebar` 分屏技能和交互式安装向导仍属于原版 TT 的可选配置流程，当前 `oktt setup` 提供上述 OKTT 接入操作。Claude Code／AGY 的首次配置见下文手动配置说明。
 
 ## 源码安装与手动配置
@@ -66,9 +69,9 @@ oktt
 python3 client/install.py
 ```
 
-Claude 和 AGY 状态栏命令分别使用 `python3 ~/.local/share/oktt/oktt.py --cli claude` 和 `python3 ~/.local/share/oktt/oktt.py --cli agy`。显式安装并配置时，使用 `python3 client/install.py --prefix <新目录> --configure codex --config-home <Codex 配置目录>`。Claude 和 AGY 分别替换为 `--configure claude`、`--configure agy` 并指定对应配置目录。已有 Stop Hook 或 statusLine 时默认拒绝接管。显式追加 `--replace-existing` 可接管现有 TT 状态栏；Codex 会保留其他业务 Stop Hook。原设置保存在权限为 600 的本地安装清单，卸载时恢复原字段。卸载会撤销本安装登记的配置字段，保留其他设置。
+Claude 和 AGY 状态栏命令分别使用 `python3 ~/.local/share/oktt/oktt.py --cli claude` 和 `python3 ~/.local/share/oktt/oktt.py --cli agy`。显式安装并配置时，使用 `python3 client/install.py --prefix <新目录> --configure codex --config-home <Codex 配置目录>`。Claude 和 AGY 分别替换为 `--configure claude`、`--configure agy` 并指定对应配置目录。已有 Stop Hook 或 statusLine 时默认拒绝接管。显式追加 `--replace-existing` 可接管 Claude／AGY 的单个 statusLine；Codex 会保留原有 TT 和其他业务 Stop Hook，两个产品独立并存显示。原设置保存在权限为 600 的本地安装清单，卸载时恢复原字段。卸载会撤销本安装登记的配置字段，保留其他设置。
 
-Codex Stop Hook 使用 `python3 ~/.local/share/oktt/oktt.py --cli codex`。安装前保存原状态栏或 Hook 设置，卸载后恢复原命令。显式接管已有 TT 时复用其基础统计与主题输出，额度由 OKTT 替换。原 TT 计算超过 8 秒时回退到模型和上下文基本信息。Codex 新增 Hook 首次启动后需要在 `/hooks` 中审阅并信任该确切命令，CLI 自身的信任确认无法由安装器跳过。
+Codex Stop Hook 使用 `python3 ~/.local/share/oktt/oktt.py --cli codex`。OKTT 基于随包内置的 TT 运行时独立渲染项目、Git、Total、Cost、Model、上下文与 OKTT 额度，不依赖也不调用外部 TT 脚本。Codex 新增 Hook 首次启动后需要在 `/hooks` 中审阅并信任该确切命令，CLI 自身的信任确认无法由安装器跳过。
 
 ```sh
 python3 client/install.py --uninstall

@@ -20,7 +20,6 @@ spec.loader.exec_module(client)
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        (ROOT / ".tmp").mkdir(exist_ok=True)
         # Keep all renderer configuration reads away from the operator's HOME.
         temporary = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(temporary.cleanup)
@@ -31,6 +30,10 @@ class ClientTests(unittest.TestCase):
         }, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
+        # Keep Codex binary version probing isolated from host binaries unless a test provides one.
+        codex_probe = patch.object(client, '_find_codex_binary', return_value='')
+        codex_probe.start()
+        self.addCleanup(codex_probe.stop)
 
     def make_codex_config(self, text, auth=None):
         home = Path(os.environ['CODEX_HOME'])
@@ -69,7 +72,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(identity['kind'], 'unknown')
         self.make_codex_config('model_provider="openai"', {'tokens':{'access_token':'synthetic-official'}})
         with patch.object(client, 'owl_quota', side_effect=AssertionError('official must not query')):
-            self.assertIn('91.0%', client.render(payload, 'codex'))
+            self.assertIn('91%', client.render(payload, 'codex'))
 
     def test_codex_owl_rule_ready_overrides_native_and_identity_switches(self):
         self.make_codex_config('model_provider="owl"\n[model_providers.owl]\nbase_url="https://owl.bbdao.vip/v1"\nenv_key="WORK_KEY"\n')
@@ -78,7 +81,7 @@ class ClientTests(unittest.TestCase):
             with patch.dict(os.environ, {'WORK_KEY': key}), patch.object(client,'owl_quota',return_value={'source':'ok','status':'ready','windows':[{'minutes':10080,'used_percent':12.8}]}) as query:
                 output=client.render(payload,'codex')
                 self.assertIn('12.8%',output)
-                self.assertNotIn('91.0%',output)
+                self.assertNotIn('91%',output)
                 query.assert_called_once_with('https://owl.bbdao.vip/v1',key)
         with patch.dict(os.environ, {'WORK_KEY':'synthetic-one'}):
             for quota in ({}, {'source':'ok','status':'unavailable'}, {'source':'upstream','status':'scheduled'}):
@@ -86,8 +89,8 @@ class ClientTests(unittest.TestCase):
                     self.assertNotIn('Limit:', client.render(payload,'codex'))
             with patch.object(client,'owl_quota',return_value={'source':'upstream','status':'ready','windows':[{'minutes':300,'used_percent':24}]}):
                 result=client.render(payload,'codex')
-                self.assertIn('24.0%',result)
-                self.assertNotIn('91.0%',result)
+                self.assertIn('24%',result)
+                self.assertNotIn('91%',result)
 
     def test_codex_owl_schedules_refresh_over_stdin_and_reads_completed_cache(self):
         self.make_codex_config('model_provider="owl"\n[model_providers.owl]\nbase_url="https://owl.bbdao.vip/v1"\nenv_key="WORK_KEY"\n')
@@ -128,7 +131,7 @@ class ClientTests(unittest.TestCase):
         with patch.dict(os.environ, {'WORK_KEY':'synthetic-background'}), patch.object(client.subprocess,'Popen',side_effect=AssertionError('fresh cache must not spawn')):
             output=client.render(payload,'codex')
             self.assertIn('12.8%',output)
-            self.assertNotIn('91.0%',output)
+            self.assertNotIn('91%',output)
         cached=next((self.home/'.cache/oktt').glob('*.json')).read_text()
         self.assertNotIn('synthetic-background',cached)
 
@@ -143,12 +146,31 @@ class ClientTests(unittest.TestCase):
         ]))
         payload={'transcript_path':str(transcript),'turn_id':'one'}
         with patch.dict(os.environ, {'WORK_KEY':'synthetic'}), patch.object(client,'owl_quota',return_value={'source':'upstream','status':'scheduled'}):
-            self.assertIn('91.0%',client.render(payload,'codex'))
+            self.assertIn('91%',client.render(payload,'codex'))
             os.utime(home/'config.toml',(started+2,started+2))
             self.assertNotIn('Limit:',client.render(payload,'codex'))
             self.assertNotIn('Limit:',client.render({**payload,'turn_id':'missing'},'codex'))
 
     def test_format_and_expired_window(self):
+        self.assertEqual(client._parse_semver('codex-cli 0.174.0-alpha.17'), (0, 174, 0))
+        self.assertEqual(client._parse_semver('codex-cli 0.161.9'), (0, 161, 9))
+        self.assertIsNone(client._parse_semver('unknown'))
+        fake_codex = self.home / 'codex-bin'
+        fake_codex.write_text('#!/bin/sh\necho "codex-cli 0.161.9"\n')
+        fake_codex.chmod(0o755)
+        with patch.object(client, '_find_codex_binary', return_value=str(fake_codex)):
+            self.assertFalse(client._codex_supports_ansi())
+            fake_codex.write_text('#!/bin/sh\necho "codex-cli 0.174.0-alpha.17"\n')
+            self.assertTrue(client._codex_supports_ansi())
+            with patch.object(client.subprocess, 'run', side_effect=AssertionError('cached caps must not spawn')):
+                self.assertTrue(client._codex_supports_ansi())
+        self.assertEqual(client.fmt_pct(0), '0%')
+        self.assertEqual(client.fmt_pct(0.04), '0%')
+        self.assertEqual(client.fmt_pct(20.0), '20%')
+        self.assertEqual(client.fmt_pct(19.96), '20%')
+        self.assertEqual(client.fmt_pct(12.3), '12.3%')
+        self.assertEqual(client.fmt_window_duration(3 * 3600 + 9 * 60), '3h9m')
+        self.assertEqual(client.fmt_window_duration(6 * 86400 + 3 * 3600), '6d3h')
         self.assertEqual(client.windows_text([{'minutes':10080,'used_percent':12.8,'resets_at': 100 + 86400 * 3 + 11 * 3600}],100), '7d █░░░░░░░ 12.8% (3d11h)')
         self.assertEqual(client.windows_text([{'minutes':300,'used_percent':0,'resets_at':99}],100),'')
         self.assertEqual(client.windows_text([{'minutes':300,'used_percent':float('nan')}],100),'')
@@ -157,8 +179,9 @@ class ClientTests(unittest.TestCase):
         native = client.native_quota({'quota':{'gemini-5h':{'remaining_fraction':1},'3p-weekly':{'remaining_fraction':.75}}})
         lines = client.quota_text(native,100)
         self.assertIn('Gemini 5h',lines[0])
+        self.assertIn('0%',lines[0])
         self.assertIn('Claude 7d',lines[1])
-        self.assertIn('25.0%',lines[1])
+        self.assertIn('25%',lines[1])
 
     def test_missing_window_never_searches_other_turn(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
@@ -183,6 +206,61 @@ class ClientTests(unittest.TestCase):
 
     def test_provider_environment(self):
         self.assertEqual(client.provider('claude',{'ANTHROPIC_BASE_URL':'https://owl.bbdao.vip','ANTHROPIC_AUTH_TOKEN':'test'}),('https://owl.bbdao.vip','test'))
+        self.assertEqual(client.provider('agy',{'GOOGLE_GEMINI_BASE_URL':'','ANTHROPIC_BASE_URL':'https://owl.bbdao.vip/antigravity','ANTHROPIC_AUTH_TOKEN':'tk'}),('https://owl.bbdao.vip/antigravity','tk'))
+        self.assertEqual(client.provider('agy',{'GOOGLE_GEMINI_BASE_URL':'https://owl.bbdao.vip/antigravity','GOOGLE_API_KEY':'gk'}),('https://owl.bbdao.vip/antigravity','gk'))
+
+    def test_ssl_context_falls_back_to_system_ca_bundle_and_records_safe_error_tag(self):
+        import ssl
+        import urllib.error
+        real_create = ssl.create_default_context
+        def fake_create(purpose=ssl.Purpose.SERVER_AUTH, *, cafile=None, capath=None, cadata=None):
+            if cafile is None and capath is None and cadata is None:
+                return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            return real_create(purpose, cafile=cafile, capath=capath, cadata=cadata)
+        with patch.object(client.ssl, 'create_default_context', side_effect=fake_create):
+            ctx = client._ssl_context()
+            self.assertGreater(ctx.cert_store_stats().get('x509_ca', 0), 0)
+        class FailOpener:
+            def open(self, req, timeout=3):
+                raise urllib.error.URLError(ssl.SSLCertVerificationError('missing cert'))
+        with patch.object(client.urllib.request, 'build_opener', return_value=FailOpener()), patch.object(client, '_curl_fetch_quota', return_value=None):
+            client.refresh('https://owl.bbdao.vip/antigravity', 'synthetic-secret-key')
+        cached = json.loads(client.cache_path('https://owl.bbdao.vip/antigravity', 'synthetic-secret-key').read_text())
+        self.assertEqual(cached['quota'], {'status': 'unavailable', 'error': 'SSLCertVerificationError'})
+        self.assertNotIn('synthetic-secret-key', json.dumps(cached))
+
+    def test_curl_fallback_transfers_key_over_stdin_and_recovers_quota(self):
+        import ssl
+        import urllib.error
+        class FailOpener:
+            def open(self, req, timeout=3):
+                raise urllib.error.URLError(ssl.SSLCertVerificationError('missing cert'))
+        captured = {}
+        class FakeCompleted:
+            returncode = 0
+            stdout = json.dumps({'oktt': {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 300, 'used_percent': 33.5}]}}) + '\n200\n'
+            stderr = ''
+        def fake_run(args, input=None, **kwargs):
+            captured['args'] = args
+            captured['input'] = input
+            return FakeCompleted()
+        with patch.object(client.urllib.request, 'build_opener', return_value=FailOpener()), \
+             patch.object(client.shutil, 'which', return_value='/usr/bin/curl'), \
+             patch.object(client.subprocess, 'run', side_effect=fake_run):
+            client.refresh('https://owl.bbdao.vip/antigravity', 'synthetic-curl-secret')
+        self.assertNotIn('synthetic-curl-secret', repr(captured['args']))
+        self.assertEqual(captured['input'], 'header = "Authorization: Bearer synthetic-curl-secret"\n')
+        cached = json.loads(client.cache_path('https://owl.bbdao.vip/antigravity', 'synthetic-curl-secret').read_text())
+        self.assertEqual(cached['quota']['status'], 'ready')
+        self.assertEqual(cached['quota']['windows'][0]['used_percent'], 33.5)
+        class Http401Opener:
+            def open(self, req, timeout=3):
+                raise urllib.error.HTTPError(req.full_url, 401, 'Unauthorized', {}, None)
+        with patch.object(client.urllib.request, 'build_opener', return_value=Http401Opener()), \
+             patch.object(client, '_curl_fetch_quota', side_effect=AssertionError('HTTPError must not fallback to curl')):
+            client.refresh('https://owl.bbdao.vip/antigravity', 'synthetic-http-401')
+        err_cached = json.loads(client.cache_path('https://owl.bbdao.vip/antigravity', 'synthetic-http-401').read_text())
+        self.assertEqual(err_cached['quota'], {'status': 'unavailable', 'error': 'HTTP 401'})
 
     def test_cache_identity(self):
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory, patch.object(Path,'home',return_value=Path(directory)):
@@ -201,7 +279,8 @@ class ClientTests(unittest.TestCase):
             result=subprocess.run([sys.executable,str(prefix/'oktt.py'),'--cli','claude'],input=json.dumps(payload),text=True,capture_output=True,env={'PATH':os.environ['PATH']})
             self.assertEqual(result.returncode,0)
             self.assertIn('Model: Claude',result.stdout)
-            self.assertIn('20.0%',result.stdout)
+            self.assertIn('20%',result.stdout)
+            self.assertNotIn('20.0%',result.stdout)
             self.assertEqual(subprocess.run(command+['--uninstall'],capture_output=True).returncode,0)
             self.assertFalse(prefix.exists())
 
@@ -250,78 +329,197 @@ class ClientTests(unittest.TestCase):
                     output=client.render({'transcript_path':str(path),'turn_id':turn},'codex')
                     self.assertIn('Model: mock-model',output)
                     if pct is None:self.assertNotIn('Limit:',output)
-                    else:self.assertIn(str(pct)+'.0%',output)
+                    else:self.assertIn(str(pct)+'%',output)
 
-    def test_replacement_restores_existing_tt_and_preserves_other_hooks(self):
-        for cli in ('codex','claude'):
+    def test_replacement_preserves_codex_tt_and_restores_other_hooks(self):
+        for cli in ('codex', 'claude'):
             with self.subTest(cli=cli), tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
-                home=Path(directory)/'home';home.mkdir()
-                config=home/('hooks.json' if cli=='codex' else 'settings.json')
-                old={'hooks':{'Stop':[{'hooks':[{'type':'command','command':'python3 token-tracker/codex-statusline.py'},{'type':'command','command':'business-hook'}]}]}} if cli=='codex' else {'statusLine':{'type':'command','command':'python3 token-tracker/claude-statusline.py'}}
+                home = Path(directory) / 'home'; home.mkdir()
+                config = home / ('hooks.json' if cli == 'codex' else 'settings.json')
+                old = {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'python3 token-tracker/codex-statusline.py'}, {'type': 'command', 'command': 'business-hook'}]}]}} if cli == 'codex' else {'statusLine': {'type': 'command', 'command': 'python3 token-tracker/claude-statusline.py'}}
                 config.write_text(json.dumps(old))
-                prefix=Path(directory)/'installed'
-                command=[sys.executable,str(ROOT/'client/install.py'),'--prefix',str(prefix),'--configure',cli,'--config-home',str(home),'--replace-existing']
-                result=subprocess.run(command,capture_output=True,text=True)
-                self.assertEqual(result.returncode,0,result.stderr)
-                if cli=='codex':
-                    text=config.read_text()
-                    self.assertIn('business-hook',text)
-                    self.assertNotIn('token-tracker/codex-statusline.py',text)
-                self.assertEqual(subprocess.run(command+['--uninstall'],capture_output=True).returncode,0)
-                self.assertEqual(json.loads(config.read_text()),old)
+                prefix = Path(directory) / 'installed'
+                command = [sys.executable, str(ROOT / 'client/install.py'), '--prefix', str(prefix), '--configure', cli, '--config-home', str(home), '--replace-existing']
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if cli == 'codex':
+                    text = config.read_text()
+                    self.assertIn('business-hook', text)
+                    self.assertIn('token-tracker/codex-statusline.py', text)
+                    self.assertIn('oktt.py', text)
+                self.assertEqual(subprocess.run(command + ['--uninstall'], capture_output=True).returncode, 0)
+                self.assertEqual(json.loads(config.read_text()), old)
 
     def test_import_template_has_only_placeholder_key_and_default_usage_config(self):
-        from urllib.parse import urlsplit,parse_qs
-        import html,re,base64
+        from urllib.parse import urlsplit, parse_qs
+        import html, re, base64
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
-            output=Path(directory)/'import.html'
-            command=[sys.executable,str(ROOT/'client/import_card.py'),'--app','codex','--model','gpt-5.4','--output',str(output)]
-            result=subprocess.run(command,capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            link=html.unescape(re.search(r'href="([^"]+)"',output.read_text()).group(1))
-            params=parse_qs(urlsplit(link).query)
-            self.assertEqual(params['apiKey'],['REPLACE_IN_CC_SWITCH'])
-            self.assertEqual(params['usageEnabled'],['true'])
-            self.assertNotIn('usageApiKey',params)
-            self.assertNotIn('usageBaseUrl',params)
-            self.assertEqual(base64.b64decode(params['usageScript'][0]).decode(),(ROOT/'client/cc-switch.js').read_text())
+            output = Path(directory) / 'import.html'
+            command = [sys.executable, str(ROOT / 'client/import_card.py'), '--app', 'codex', '--model', 'gpt-5.4', '--output', str(output)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            link = html.unescape(re.search(r'href="([^"]+)"', output.read_text()).group(1))
+            params = parse_qs(urlsplit(link).query)
+            self.assertEqual(params['apiKey'], ['REPLACE_IN_CC_SWITCH'])
+            self.assertEqual(params['usageEnabled'], ['true'])
+            self.assertNotIn('usageApiKey', params)
+            self.assertNotIn('usageBaseUrl', params)
+            self.assertEqual(base64.b64decode(params['usageScript'][0]).decode(), (ROOT / 'client/cc-switch.js').read_text())
 
-    def test_replaced_tt_retains_base_stats_and_replaces_quota(self):
-        import shlex
+    def test_codex_renders_independent_tt_layout_with_decimal_pct_and_no_reset(self):
+        import shutil
         with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as directory:
-            home=Path(directory)/'home';home.mkdir()
-            renderer=Path(directory)/'codex-statusline.py'
-            renderer.write_text('import json; print(json.dumps({"systemMessage":"Project | Total: 100 | Cost: $0.01 | Model: TT\\nLimit: 5h 88% | Ctx 12%"}))')
-            old={'hooks':{'Stop':[{'hooks':[{'type':'command','command':shlex.join([sys.executable,str(renderer)])}]}]}}
-            (home/'hooks.json').write_text(json.dumps(old))
-            prefix=Path(directory)/'installed'
-            subprocess.run([sys.executable,str(ROOT/'client/install.py'),'--prefix',str(prefix),'--configure','codex','--config-home',str(home),'--replace-existing'],check=True,capture_output=True)
-            payload={'model':'mock','rate_limits':{'primary':{'used_percent':20}}}
-            result=subprocess.run([sys.executable,str(prefix/'oktt.py'),'--cli','codex'],input=json.dumps(payload),capture_output=True,text=True,env={'PATH':os.environ['PATH']})
-            text=json.loads(result.stdout)['systemMessage']
-            self.assertIn('Cost: $0.01',text)
-            self.assertIn('Total: 100',text)
-            self.assertIn('Ctx 12%',text)
-            self.assertNotIn('88%',text)
-            self.assertIn('20.0%',text)
+            home = Path(directory) / 'home'; home.mkdir()
+            (home / 'config.toml').write_text('model_provider="owl"\n[model_providers.owl]\nbase_url="https://owl.bbdao.vip"\nenv_key="WORK_KEY"\n')
+            project = Path(directory) / 'sample-proj'; project.mkdir()
+            started = client.time.time() + 1
+            transcript = home / 'session.jsonl'
+            rows = [
+                {'timestamp': datetime.fromtimestamp(started, timezone.utc).isoformat(), 'type': 'session_meta',
+                 'payload': {'id': 'sess-1', 'timestamp': datetime.fromtimestamp(started, timezone.utc).isoformat(), 'cwd': str(project), 'model_provider': 'owl'}},
+                {'timestamp': datetime.fromtimestamp(started, timezone.utc).isoformat(), 'type': 'turn_context',
+                 'payload': {'turn_id': 't1', 'model': 'gpt-4o', 'effort': 'high'}},
+                {'timestamp': datetime.fromtimestamp(started, timezone.utc).isoformat(), 'type': 'event_msg',
+                 'payload': {'type': 'token_count', 'info': {
+                     'model_context_window': 272000,
+                     'last_token_usage': {'input_tokens': 33456},
+                     'total_token_usage': {'input_tokens': 12000, 'output_tokens': 2000, 'cached_input_tokens': 0, 'total_tokens': 14000},
+                 }}},
+            ]
+            transcript.write_text('\n'.join(json.dumps(r) for r in rows))
+            prefix = Path(directory) / 'installed'
+            subprocess.run([sys.executable, str(ROOT / 'client/install.py'), '--prefix', str(prefix)], check=True, capture_output=True)
+            prices = self.home / '.cache/token-tracker/pricing_cache.json'
+            prices.parent.mkdir(parents=True, exist_ok=True)
+            prices.write_text(json.dumps({'gpt-4o': {'input_cost_per_token': 2.5e-6, 'output_cost_per_token': 1e-5}}))
+            cache = self.home / '.cache/oktt'
+            cache.mkdir(parents=True, exist_ok=True)
+            import hashlib
+            cache_file = cache / (hashlib.sha256(('https://owl.bbdao.vip\0synthetic').encode()).hexdigest() + '.json')
+            cache_file.write_text(json.dumps({
+                'sampled_at': client.time.time(),
+                'quota': {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 43200, 'used_percent': 0.0, 'resets_at': client.time.time() + 30 * 86400 - 60}]},
+            }))
+            payload = {'transcript_path': str(transcript), 'turn_id': 't1'}
+            bin_dir = Path(directory) / 'bin'; bin_dir.mkdir()
+            fake_codex = bin_dir / 'codex'
+            fake_codex.write_text('#!/bin/sh\necho "codex-cli 0.161.9"\n')
+            fake_codex.chmod(0o755)
+            env = {'HOME': str(self.home), 'CODEX_HOME': str(home), 'WORK_KEY': 'synthetic', 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+            plain_res = subprocess.run([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'], input=json.dumps(payload), capture_output=True, text=True, env=env)
+            self.assertEqual(plain_res.returncode, 0, plain_res.stderr)
+            plain_text = json.loads(plain_res.stdout)['systemMessage']
+            self.assertNotIn('\x1b[', plain_text)
+            self.assertTrue(plain_text.startswith('\n'), repr(plain_text))
+            lines = plain_text.lstrip('\n').splitlines()
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn('[sample-proj]', lines[0])
+            self.assertIn('Total: 14k', lines[0])
+            self.assertIn('Cost: $0.05', lines[0])
+            self.assertIn('Model: gpt-4o high', lines[0])
+            self.assertIn('Limit: 30d ', lines[1])
+            self.assertIn('0% (29d23h)', lines[1])
+            self.assertNotIn('0.0%', lines[1])
+            self.assertNotIn('reset', lines[1].lower())
+            self.assertIn(' | 272k Ctx ', lines[1])
+            self.assertIn('12.3%', lines[1])
+            fake_codex.write_text('#!/bin/sh\necho "codex-cli 0.174.0-alpha.17"\n')
+            color_res = subprocess.run([sys.executable, str(prefix / 'oktt.py'), '--cli', 'codex'], input=json.dumps(payload), capture_output=True, text=True, env={**env, 'COLORTERM': 'truecolor'})
+            self.assertEqual(color_res.returncode, 0, color_res.stderr)
+            color_text = json.loads(color_res.stdout)['systemMessage']
+            self.assertIn('\x1b[38;2;', color_text)
+            import re
+            self.assertEqual(re.sub(r'\x1b\[[0-9;]*m', '', color_text), plain_text)
+
+    def test_claude_and_agy_render_full_statusline_with_decimal_pct_and_no_reset(self):
+        import re
+        project = self.home / 'my-app'; project.mkdir()
+        transcript = self.home / 'cc.jsonl'
+        transcript.write_text(json.dumps({
+            'type': 'assistant', 'requestId': 'r1',
+            'message': {'id': 'm1', 'usage': {'input_tokens': 5000, 'output_tokens': 1000, 'cache_read_input_tokens': 2000}},
+        }) + '\n')
+        claude_payload = {
+            'session_id': 'cc-1',
+            'workspace': {'project_dir': str(project)},
+            'transcript_path': str(transcript),
+            'cost': {'total_cost_usd': 1.23, 'total_duration_ms': 125000, 'total_lines_added': 12, 'total_lines_removed': 3},
+            'context_window': {
+                'context_window_size': 200000,
+                'used_percentage': 12.3,
+                'total_input_tokens': 5000,
+                'total_output_tokens': 1000,
+                'current_usage': {'input_tokens': 24600, 'cache_read_input_tokens': 2000},
+            },
+            'model': {'display_name': 'Claude Sonnet 4.6 (1M context)'},
+            'effort': {'level': 'high'},
+            'fast_mode': False,
+        }
+        quota = {'source': 'ok', 'status': 'ready', 'windows': [{'minutes': 300, 'used_percent': 4.5, 'resets_at': client.time.time() + 7500}]}
+        with patch.object(client, 'provider', return_value=('https://owl.bbdao.vip', 'same-key')), patch.object(client, 'owl_quota', return_value=quota), patch.dict(os.environ, {'COLUMNS': '124'}):
+            rendered = client.render(claude_payload, 'claude')
+        plain = re.sub(r'\x1b\[[0-9;]*m', '', rendered)
+        lines = plain.splitlines()
+        self.assertEqual(len(lines), 4, lines)
+        self.assertIn('[my-app]', lines[0])
+        self.assertIn('Total: 8k', lines[0])
+        self.assertIn('Cost: $1.23', lines[0])
+        self.assertIn('Code: +12 -3', lines[0])
+        self.assertIn('Limit: 5h:', lines[1])
+        self.assertIn('4.5%', lines[1])
+        self.assertNotIn('reset', lines[1].lower())
+        self.assertIn('200k Ctx:', lines[1])
+        self.assertIn('12.3%', lines[1])
+        self.assertIn('Tokens: in 5k, out 1k, cache 2k', lines[2])
+        self.assertIn('Model: Claude Sonnet 4.6/high/nofast', lines[3])
+        self.assertIn('Duration: 2min', lines[3])
+        agy_payload = {'model': {'display_name': 'Gemini'}, 'quota': {'gemini-5h': {'remaining_fraction': 0.875, 'reset_time': client.time.time() + 7200}}, 'context_window': {'context_window_size': 1000000, 'used_percentage': 5.5}}
+        with patch.object(client, 'provider', return_value=('', '')), patch.dict(os.environ, {'COLUMNS': '124'}):
+            agy_plain = re.sub(r'\x1b\[[0-9;]*m', '', client.render(agy_payload, 'agy'))
+        self.assertIn('Gemini 5h:', agy_plain)
+        self.assertIn('12.5%', agy_plain)
+        self.assertIn('1.0M Ctx:', agy_plain)
+        self.assertIn('5.5%', agy_plain)
+        self.assertNotIn('reset', agy_plain.lower())
+        dual_quota = {
+            'source': 'ok', 'status': 'ready',
+            'pools': {
+                'Gemini': [
+                    {'minutes': 300, 'used_percent': 0, 'resets_at': client.time.time() + 4 * 3600 + 49 * 60 + 30},
+                    {'minutes': 10080, 'used_percent': 15, 'resets_at': client.time.time() + 6 * 86400 + 3 * 3600 + 120},
+                ],
+                'Claude': [
+                    {'minutes': 300, 'used_percent': 20, 'resets_at': client.time.time() + 3 * 3600 + 9 * 60 + 30},
+                    {'minutes': 10080, 'used_percent': 42.5, 'resets_at': client.time.time() + 4 * 86400 + 8 * 3600 + 120},
+                ],
+            },
+        }
+        with patch.object(client, 'provider', return_value=('https://owl.bbdao.vip', 'k')), patch.object(client, 'owl_quota', return_value=dual_quota), patch.dict(os.environ, {'COLUMNS': '124'}):
+            dual_lines = re.sub(r'\x1b\[[0-9;]*m', '', client.render({'model': {'display_name': 'Gemini'}, 'context_window': {'context_window_size': 1000000, 'used_percentage': 5.5}}, 'agy')).splitlines()
+        gem_line, claude_line = dual_lines[0], dual_lines[1]
+        self.assertIn('(3h9m)', claude_line)
+        self.assertIn('(6d3h)', gem_line)
+        self.assertEqual(gem_line.index('('), claude_line.index('('))
+        self.assertEqual(gem_line.index(' | '), claude_line.index(' | '))
+        self.assertEqual(gem_line.index('7d:'), claude_line.index('7d:'))
 
     def test_claude_and_agy_upstream_uses_current_callback_while_ok_omits_it(self):
         for cli in ('claude','agy'):
             payload={'model':{'display_name':'mock'},'rate_limits':{'five_hour':{'used_percentage':20}}} if cli=='claude' else {'model':{'display_name':'mock'},'quota':{'gemini-5h':{'remaining_fraction':.8}}}
             with self.subTest(cli=cli), patch.object(client,'provider',return_value=('https://owl.bbdao.vip','same-key')):
                 with patch.object(client,'owl_quota',return_value={'source':'upstream','status':'scheduled'}):
-                    self.assertIn('20.0%',client.render(payload,cli))
-                    self.assertNotIn('20.0%',client.render({'model':'mock'},cli))
+                    self.assertIn('20%',client.render(payload,cli))
+                    self.assertNotIn('20%',client.render({'model':'mock'},cli))
                 with patch.object(client,'owl_quota',return_value={'source':'ok','status':'unavailable'}):
-                    self.assertNotIn('20.0%',client.render(payload,cli))
+                    self.assertNotIn('20%',client.render(payload,cli))
                 with patch.object(client,'owl_quota',return_value={'source':'upstream','status':'unauthorized'}):
-                    self.assertNotIn('20.0%',client.render(payload,cli))
+                    self.assertNotIn('20%',client.render(payload,cli))
                 with patch.object(client,'owl_quota',return_value={}):
-                    self.assertNotIn('20.0%',client.render(payload,cli))
+                    self.assertNotIn('20%',client.render(payload,cli))
                 with patch.object(client,'owl_quota',return_value={'source':'ok','status':'ready','windows':[{'minutes':10080,'used_percent':12.8}]}):
                     rendered=client.render(payload,cli)
                     self.assertIn('12.8%',rendered)
-                    self.assertNotIn('20.0%',rendered)
+                    self.assertNotIn('20%',rendered)
 
     def test_ready_balance_in_codex_hook_is_usd_without_percentage_window(self):
         payload={'model':'mock'}
@@ -346,14 +544,14 @@ class ClientTests(unittest.TestCase):
         cached={'source':'upstream','status':'ready','windows':[{'minutes':300,'used_percent':37}]}
         with patch.dict(os.environ,{'WORK_KEY':'same-synthetic-key'}),patch.object(client,'owl_quota',return_value=cached):
             result=client.render({'transcript_path':str(transcript),'turn_id':'current'},'codex')
-            self.assertIn('79.0%',result)
-            self.assertNotIn('37.0%',result)
+            self.assertIn('79%',result)
+            self.assertNotIn('37%',result)
             # Independent queries retain their separately observed snapshot.
-            self.assertIn('37.0%',client.quota_text(cached,client.time.time())[0])
+            self.assertIn('37%',client.quota_text(cached,client.time.time())[0])
             os.utime(home/'config.toml',(started+2,started+2))
             guarded=client.render({'transcript_path':str(transcript),'turn_id':'current'},'codex')
-            self.assertIn('37.0%',guarded)
-            self.assertNotIn('79.0%',guarded)
+            self.assertIn('37%',guarded)
+            self.assertNotIn('79%',guarded)
 
 
 if __name__ == '__main__': unittest.main()

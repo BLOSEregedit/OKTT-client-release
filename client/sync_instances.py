@@ -88,31 +88,8 @@ def read_hooks(path):
     return data, stops
 
 
-def is_tt(handler):
-    try:
-        words = shlex.split(handler.get('command', ''))
-    except ValueError:
-        return False
-    script = Path.home() / '.config/token-tracker/codex-statusline.py'
-    return (len(words) == 2 and Path(words[0]).name.startswith('python')
-            and Path(words[1]).expanduser() == script
-            and not any(c in handler.get('command', '') for c in (';', '|', '&', '$', '`', '\n')))
-
-
 def digest(stops):
     return hashlib.sha256(json.dumps(stops, sort_keys=True).encode()).hexdigest()
-
-
-def removed_tt(stops):
-    removed = []
-    for index, group in enumerate(stops):
-        if group.get('matcher'):
-            continue
-        handlers = [(i, h) for i, h in enumerate(group['hooks']) if is_tt(h)]
-        if handlers:
-            removed.append({'index': index, 'metadata': {k: v for k, v in group.items() if k != 'hooks'},
-                            'handlers': handlers, 'whole': len(handlers) == len(group['hooks'])})
-    return removed
 
 
 def restore_tt(stops, removed, exact):
@@ -196,13 +173,10 @@ def sync_instances(prefix, *, enable=False, locked=False):
                     if any('oktt.py' in h.get('command', '') for g in stops for h in g['hooks']):
                         print(f'{label} 已有其他 OKTT 配置，跳过。')
                         continue
-                    installed = without_handlers(stops, is_tt, unconditional_only=True) + [{'hooks': [handler]}]
-                    removed = removed_tt(stops)
-                    record = {'path': str(path), 'removed': removed, 'previous_hash': digest(stops),
+                    installed = stops + [{'hooks': [handler]}]
+                    record = {'path': str(path), 'removed': [], 'previous_hash': digest(stops),
                               'previous_exists': 'Stop' in data.get('hooks', {}),
                               'installed_hash': digest(installed), 'handler': handler, 'pending': True}
-                    if removed:
-                        record['tt_command'] = removed[0]['handlers'][0][1]['command']
                     state['records'][directory] = record
                     # Persist recovery information before touching the agent config.
                     write_json(prefix / 'instances.json', state)
@@ -210,8 +184,7 @@ def sync_instances(prefix, *, enable=False, locked=False):
                 if current != data:
                     print(f'{label} 配置正在变化，请重跑 oktt。', file=sys.stderr)
                     return 1
-                current.setdefault('hooks', {})['Stop'] = without_handlers(
-                    current_stops, is_tt, unconditional_only=True) + [{'hooks': [record['handler']]}]
+                current.setdefault('hooks', {})['Stop'] = current_stops + [{'hooks': [record['handler']]}]
                 write_json(path, current)
                 record['pending'] = False
                 write_json(prefix / 'instances.json', state)
@@ -317,6 +290,7 @@ COMMAND_GUIDE = """OKTT 命令
   oktt sidebar         打开实时会话侧边栏，按 q 退出
   oktt sidebar --once  打印一次侧边栏快照
   oktt theme           查看当前主题
+  oktt cli             检测并升级主流 AI CLI，同步全局规则软链接
   oktt setup           启用 OKTT 状态栏和实例自动接入
   oktt unsetup         恢复此前的状态栏配置，暂停自动接入
   oktt --version       查看版本
@@ -332,7 +306,7 @@ def run_command(prefix, cli, argv):
     cli._apply_theme_override(theme)
     command, options = (args[0], args[1:]) if args else ('daily', [])
     if command in ('--version', '-v', '-V'):
-        print(f'OKTT 0.5.9.post1 (Token Tracker {cli._get_version()} by stormzhang)')
+        print(f'OKTT 1.0.0-tt0.5.9 (Token Tracker {cli._get_version()} by stormzhang)')
         print('https://github.com/stormzhang/token-tracker')
         return 0
     if command in ('--help', '-h', 'help'):
@@ -366,6 +340,13 @@ def main():
     prefix = Path(__file__).resolve().parent
     argv = sys.argv[1:]
     sync_status = 0
+    if argv and argv[0] == 'cli':
+        try:
+            from cli_tools import run_cli_command
+            return run_cli_command(argv[1:])
+        except (OSError, ValueError) as error:
+            print(f'OKTT：{error}', file=sys.stderr)
+            return 1
     if not argv:
         try:
             sync_status = sync_instances(prefix)
@@ -391,6 +372,13 @@ def main():
     except (OSError, ValueError) as error:
         print(f'OKTT：{error}', file=sys.stderr)
         return 1
+    if argv and argv[0] == 'cli':
+        try:
+            from cli_tools import run_cli_command
+            return run_cli_command(argv[1:])
+        except (OSError, ValueError) as error:
+            print(f'OKTT：{error}', file=sys.stderr)
+            return 1
     if not argv:
         print()
         print(COMMAND_GUIDE)
