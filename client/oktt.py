@@ -34,6 +34,7 @@ except ImportError:
 
 
 OWL_HOSTS = {"owl.bbdao.vip", "ok.bbdao.vip"}
+CONFLICTING_AUTH_HEADERS = {"authorization", "x-api-key", "x-goog-api-key"}
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 EMPTY_COLORS = {
     k: ""
@@ -281,11 +282,23 @@ def codex_source(payload, environ=None):
             return {"kind": "official"} if selected == "openai" else unknown
         # Reject other providers before touching auth.json or their env variables.
         usage_url(base)
-        if any(info.get(field) for field in ("auth", "gateway_oauth", "aws", "experimental_bearer_token", "http_headers", "env_http_headers")):
+        if any(info.get(field) for field in ("auth", "gateway_oauth", "aws")):
             return unknown
+        for header_field in ("http_headers", "env_http_headers"):
+            headers = info.get(header_field)
+            if headers:
+                if not isinstance(headers, dict):
+                    return unknown
+                if any(not isinstance(k, str) or k.strip().lower() in CONFLICTING_AUTH_HEADERS for k in headers):
+                    return unknown
         credential_path = None
         env_key = info.get("env_key")
-        if env_key:
+        bearer_token = info.get("experimental_bearer_token")
+        if bearer_token is not None:
+            if not isinstance(bearer_token, str) or not bearer_token or env_key or info.get("requires_openai_auth") is True:
+                return unknown
+            key = bearer_token
+        elif env_key:
             if not isinstance(env_key, str):
                 return unknown
             key = env.get(env_key, "")

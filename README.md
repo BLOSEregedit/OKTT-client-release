@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.1.0-tt0.5.9`，基于上游 `v0.5.9`，单包跨平台支持 macOS、Linux 与 Windows 10/11。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
+OKTT 是基于 **stormzhang 的 Token Tracker（TT）** 开发的独立定制客户端。当前客户端版本为 `v1.1.1-tt0.5.9`，基于上游 `v0.5.9`，单包跨平台支持 macOS、Linux 与 Windows 10/11。安装包内置上游的报表与侧边栏代码，沿用其用量统计、主题和年度热力图。[原版 TT 仓库](https://github.com/stormzhang/token-tracker) · [上游版本源码](https://github.com/stormzhang/token-tracker/tree/v0.5.9) · [PyPI 发行文件](https://pypi.org/project/token-tracker/0.5.9/#files)
 
 OKTT 新增 Codex（含新版真彩支持）、Claude Code 和 AGY 的独立状态栏与额度展示、CC Switch 用量卡片、三端及隔离实例自动接入、`oktt cli` 主流 AI CLI 检测升级与全局规则软链同步，以及 `oktt update` 客户端原地升级。运行 `oktt` 会先自动发现并接入 Codex、Claude Code 和 AGY 新实例，再显示原版 daily；报表沿用当前环境的数据范围。客户端版本号采用 `X.Y.Z-tt<基线版本>` 规则，前半段随 OKTT 自有功能独立演进，后半段绑定实际采用并通过验证的 TT 基线版本。
 
@@ -34,7 +34,7 @@ Invoke-WebRequest -Uri https://github.com/BLOSEregedit/OKTT-client-release/relea
 
 ## 命令
 
-本节对应 `v1.1.0-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
+本节对应 `v1.1.1-tt0.5.9` 客户端。将原版命令开头的 `tt` 换成 `oktt` 即可。
 
 | 命令 | 用途 |
 | --- | --- |

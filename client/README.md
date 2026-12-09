@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.1.0-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.1.1-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -86,7 +86,7 @@ python3 client/install.py --uninstall
 
 使用安装包的用户可运行 `python3 oktt-client.zip --uninstall`。卸载检查安装清单、撤销登记的配置，并移除本次安装的命令。自定义 `--prefix` 仍要求新目录。
 
-Codex 从当前 `CODEX_HOME/config.toml` 读取默认 `model_provider`，支持文件中选定的 `profile`。猫头鹰 provider 使用自己的 `base_url` 和 `env_key`；声明 `requires_openai_auth=true` 的 API Key 模式可读取 `OPENAI_API_KEY` 或该配置目录的 `auth.json`。标准 OpenAI provider 的 `openai_base_url`／`OPENAI_BASE_URL` 指向猫头鹰时也按同一规则识别。不会遍历其他 provider 的凭据。Claude 使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。AGY 使用 `GOOGLE_GEMINI_BASE_URL` 和 `GEMINI_API_KEY`。只向 HTTPS 的 `owl.bbdao.vip` 或 `ok.bbdao.vip` 请求默认地址下的 `/v1/usage`，不跟随重定向。
+Codex 从当前 `CODEX_HOME/config.toml` 读取默认 `model_provider`，支持文件中选定的 `profile`。猫头鹰 provider 使用自己的 `base_url` 和 `env_key` 或 `experimental_bearer_token`（与 `env_key`、`requires_openai_auth=true` 互斥，且允许不冲突鉴权头的 `http_headers`／`env_http_headers`）；声明 `requires_openai_auth=true` 的 API Key 模式可读取 `OPENAI_API_KEY` 或该配置目录的 `auth.json`。标准 OpenAI provider 的 `openai_base_url`／`OPENAI_BASE_URL` 指向猫头鹰时也按同一规则识别。不会遍历其他 provider 的凭据。Claude 使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`。AGY 使用 `GOOGLE_GEMINI_BASE_URL` 和 `GEMINI_API_KEY`。只向 HTTPS 的 `owl.bbdao.vip` 或 `ok.bbdao.vip` 请求默认地址下的 `/v1/usage`，不跟随重定向。
 
 猫头鹰路径以成员接口返回为准。`ready` 直接采用该接口窗口，包括已获准的固定上游快照；无授权或无快照时省略额度。只有接口明确为 `source=upstream`、`status=scheduled`，且 Codex 指定本轮、会话 provider 与当前配置一致、配置及凭据文件未晚于本轮开始时，才采用本轮原生额度。官方 OpenAI 直登继续显示本轮原生额度。
 

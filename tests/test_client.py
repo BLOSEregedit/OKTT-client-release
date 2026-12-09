@@ -698,5 +698,86 @@ class ClientTests(unittest.TestCase):
             self.assertIn('37%',guarded)
             self.assertNotIn('79%',guarded)
 
+    def test_codex_experimental_bearer_token_and_safe_http_headers(self):
+        home=self.make_codex_config(
+            'model_provider="OpenAI"\n'
+            '[model_providers.OpenAI]\n'
+            'base_url="https://owl.bbdao.vip/v1"\n'
+            'requires_openai_auth=false\n'
+            'experimental_bearer_token="synthetic-bearer-key"\n'
+            '[model_providers.OpenAI.http_headers]\n'
+            'x-openai-actor-authorization="actor-token"\n'
+            '[model_providers.OpenAI.env_http_headers]\n'
+            'x-custom-trace="TRACE_ID"\n'
+        )
+        started=client.time.time()+1
+        transcript=home/'bearer.jsonl'
+        rows=[{'type':'session_meta','payload':{'model_provider':'OpenAI'}},
+              {'type':'turn_context','timestamp':datetime.fromtimestamp(started,timezone.utc).isoformat(),'payload':{'turn_id':'t1','model':'gpt-6.2-sol'}},
+              {'type':'event_msg','payload':{'type':'token_count','rate_limits':{'secondary':{'used_percent':0.4,'window_minutes':10080}}}}]
+        transcript.write_text('\n'.join(json.dumps(row) for row in rows))
+        identity=client.codex_source({'_session_provider':'OpenAI','_current_turn':True,'_turn_started_at':started})
+        self.assertEqual(identity['kind'],'owl')
+        self.assertEqual(identity['key'],'synthetic-bearer-key')
+        self.assertTrue(identity['native_bound'])
+        with patch.object(client,'owl_quota',return_value={'source':'upstream','status':'scheduled'}):
+            rendered=client.render({'transcript_path':str(transcript),'turn_id':'t1'},'codex')
+        self.assertIn('7d',rendered)
+        self.assertIn('0.4%',rendered)
+
+        for bad_config in (
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nexperimental_bearer_token=""\n',
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nenv_key="WORK_KEY"\nexperimental_bearer_token="synthetic-bearer-key"\n',
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nrequires_openai_auth=true\nexperimental_bearer_token="synthetic-bearer-key"\n',
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nexperimental_bearer_token="synthetic-bearer-key"\n[model_providers.OpenAI.http_headers]\nAuthorization="Bearer other"\n',
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nexperimental_bearer_token="synthetic-bearer-key"\n[model_providers.OpenAI.http_headers]\nX-Api-Key="other"\n',
+            'model_provider="OpenAI"\n[model_providers.OpenAI]\nbase_url="https://owl.bbdao.vip/v1"\nexperimental_bearer_token="synthetic-bearer-key"\n[model_providers.OpenAI.env_http_headers]\nx-goog-api-key="OTHER_KEY"\n',
+        ):
+            with self.subTest(bad_config=bad_config):
+                self.make_codex_config(bad_config)
+                self.assertEqual(client.codex_source({}),{'kind':'unknown'})
+
+    def test_daily_runtime_pricing_for_gpt_6_2_models(self):
+        self.assertTrue(client._ensure_daily_runtime())
+        from token_tracker.adapters.types import UsageEntry, UsageSegment
+        from token_tracker.analyzer import cost as tt_cost
+        fallback=tt_cost._fallback_pricing()
+        self.assertIn('gpt-6.2-sol',fallback)
+        self.assertIn('gpt-6.2-astra',fallback)
+        now=datetime.now(timezone.utc)
+        stderr_buf=io.StringIO()
+        with patch.object(tt_cost,'_pricing',fallback), patch.object(tt_cost,'_model_key_cache',{}), patch.object(tt_cost,'_warned_unknown_models',set()), patch('sys.stderr',stderr_buf):
+            sol_short=tt_cost.calculate_cost(UsageEntry(
+                timestamp=now,session_id='',message_id='',request_id='',
+                model='gpt-6.2-sol',input_tokens=100_000,output_tokens=100_000,
+                cache_creation_tokens=0,cache_read_tokens=100_000,cost_usd=None,project='',agent_id='codex',
+            ))
+            astra_short=tt_cost.calculate_cost(UsageEntry(
+                timestamp=now,session_id='',message_id='',request_id='',
+                model='gpt-6.2-astra',input_tokens=100_000,output_tokens=100_000,
+                cache_creation_tokens=0,cache_read_tokens=100_000,cost_usd=None,project='',agent_id='codex',
+            ))
+            long_seg=UsageSegment(
+                timestamp=now,input_tokens=300_000,output_tokens=100_000,
+                cache_creation_tokens=0,cache_read_tokens=100_000,
+            )
+            sol_long=tt_cost.calculate_cost(UsageEntry(
+                timestamp=now,session_id='',message_id='',request_id='',
+                model='gpt-6.2-sol',input_tokens=300_000,output_tokens=100_000,
+                cache_creation_tokens=0,cache_read_tokens=100_000,cost_usd=None,project='',agent_id='codex',
+                pricing_segments=(long_seg,),
+            ))
+            astra_long=tt_cost.calculate_cost(UsageEntry(
+                timestamp=now,session_id='',message_id='',request_id='',
+                model='gpt-6.2-astra',input_tokens=300_000,output_tokens=100_000,
+                cache_creation_tokens=0,cache_read_tokens=100_000,cost_usd=None,project='',agent_id='codex',
+                pricing_segments=(long_seg,),
+            ))
+        self.assertAlmostEqual(sol_short, 0.2 + 1.0 + 0.01, places=6)
+        self.assertAlmostEqual(astra_short, 0.8 + 4.0 + 0.04, places=6)
+        self.assertAlmostEqual(sol_long, 1.2 + 1.5 + 0.02, places=6)
+        self.assertAlmostEqual(astra_long, 4.8 + 6.0 + 0.08, places=6)
+        self.assertEqual(stderr_buf.getvalue(), '')
+
 
 if __name__ == '__main__': unittest.main()

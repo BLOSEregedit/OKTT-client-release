@@ -89,6 +89,33 @@ def customize_display(path, data):
             ('header.append("✳ tt sidebar",'.encode(),
              'header.append("✳ oktt sidebar",'.encode(), 1),
         ),
+        'token_tracker/analyzer/cost.py': (
+            (
+                b'        # https://developers.openai.com/api/docs/models/gpt-6.1-sol\n',
+                (
+                    b'        # https://developers.openai.com/api/docs/models/gpt-6.2-astra\n'
+                    b'        "gpt-6.2-astra": {\n'
+                    b'            **_usd(8, 40, 0.4),\n'
+                    b'            "cache_creation_input_token_cost": 10e-6,\n'
+                    b'            "input_cost_per_token_above_272k_tokens": 16e-6,\n'
+                    b'            "output_cost_per_token_above_272k_tokens": 60e-6,\n'
+                    b'            "cache_creation_input_token_cost_above_272k_tokens": 20e-6,\n'
+                    b'            "cache_read_input_token_cost_above_272k_tokens": 0.8e-6,\n'
+                    b'        },\n'
+                    b'        # https://developers.openai.com/api/docs/models/gpt-6.2-sol\n'
+                    b'        "gpt-6.2-sol": {\n'
+                    b'            **_usd(2, 10, 0.1),\n'
+                    b'            "cache_creation_input_token_cost": 2.5e-6,\n'
+                    b'            "input_cost_per_token_above_272k_tokens": 4e-6,\n'
+                    b'            "output_cost_per_token_above_272k_tokens": 15e-6,\n'
+                    b'            "cache_creation_input_token_cost_above_272k_tokens": 5e-6,\n'
+                    b'            "cache_read_input_token_cost_above_272k_tokens": 0.2e-6,\n'
+                    b'        },\n'
+                    b'        # https://developers.openai.com/api/docs/models/gpt-6.1-sol\n'
+                ),
+                1,
+            ),
+        ),
     }
     for original, replacement, count in replacements.get(path, ()):
         if data.count(original) != count:
