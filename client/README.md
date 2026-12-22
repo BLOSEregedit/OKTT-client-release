@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.2.1-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、`oktt agy` 云端扩展模型同步、`oktt agy-img` 猫头鹰按需生图、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.2.2-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、`oktt agy` 云端扩展模型同步、`oktt agy-img` 猫头鹰按需生图、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 

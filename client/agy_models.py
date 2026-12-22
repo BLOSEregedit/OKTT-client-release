@@ -476,6 +476,14 @@ def resolve_owl_agy_source(config_dir, *, home=None, environ=None, gemini_instan
     return "unknown", "", ""
 
 
+def _display_model_id(key, entry):
+    if isinstance(entry, dict):
+        model_name = entry.get("modelName")
+        if isinstance(model_name, str) and model_name.startswith("gemini-api://"):
+            return model_name[len("gemini-api://"):]
+    return key
+
+
 def _plan_instance_changes(data, record, desired_models):
     raw_cfg = data.get("customModelsConfig")
     if raw_cfg is not None and not isinstance(raw_cfg, dict):
@@ -487,35 +495,38 @@ def _plan_instance_changes(data, record, desired_models):
     existing = copy.deepcopy(raw_models) if isinstance(raw_models, dict) else {}
     prev_managed = set(record.get("managed", [])) if isinstance(record, dict) else set()
 
-    # Entries not previously managed by OKTT are preserved as user-written entries.
-    user_keys = {k for k in existing if k not in prev_managed}
-    user_model_names = {
-        v.get("modelName")
-        for k, v in existing.items()
-        if k in user_keys and isinstance(v, dict) and isinstance(v.get("modelName"), str)
-    }
+    existing_by_model_name = {}
+    for old_key, old_entry in existing.items():
+        if isinstance(old_entry, dict) and isinstance(old_entry.get("modelName"), str):
+            existing_by_model_name.setdefault(old_entry["modelName"], []).append(old_key)
+    desired_model_names = {item["modelName"] for item in desired_models.values()}
 
-    new_models = {k: copy.deepcopy(v) for k, v in existing.items() if k in user_keys}
+    new_models = {}
     new_managed = []
     added = []
     updated = []
     removed = []
 
     for mid, item in sorted(desired_models.items()):
-        if mid in user_keys or item["modelName"] in user_model_names:
-            continue
         new_models[mid] = copy.deepcopy(item)
         new_managed.append(mid)
-        if mid not in existing:
-            added.append((mid, item["label"]))
-        elif existing[mid] != item:
-            updated.append((mid, item["label"]))
+        if mid in existing:
+            if existing[mid] != item:
+                updated.append((_display_model_id(mid, item), item["label"]))
+        elif item["modelName"] in existing_by_model_name:
+            updated.append((_display_model_id(mid, item), item["label"]))
+        else:
+            added.append((_display_model_id(mid, item), item["label"]))
 
-    for old_key in sorted(prev_managed):
-        if old_key in existing and old_key not in new_models:
-            old_entry = existing[old_key]
-            old_label = old_entry.get("label", old_key) if isinstance(old_entry, dict) else old_key
-            removed.append((old_key, old_label))
+    for old_key in sorted(existing):
+        if old_key in new_models:
+            continue
+        old_entry = existing[old_key]
+        old_model_name = old_entry.get("modelName") if isinstance(old_entry, dict) else None
+        if old_model_name in desired_model_names:
+            continue
+        old_label = old_entry.get("label", old_key) if isinstance(old_entry, dict) else old_key
+        removed.append((_display_model_id(old_key, old_entry), old_label))
 
     had_config = record.get("had_config", "customModelsConfig" in data) if isinstance(record, dict) else ("customModelsConfig" in data)
     had_models = record.get("had_models", isinstance(raw_cfg, dict) and "customModels" in raw_cfg) if isinstance(record, dict) else (isinstance(raw_cfg, dict) and "customModels" in raw_cfg)
@@ -539,7 +550,6 @@ def _plan_instance_changes(data, record, desired_models):
         "added": added,
         "updated": updated,
         "removed": removed,
-        "preserved_user_count": len(user_keys),
         "new_data": new_data,
         "new_record": {
             "path": str(Path(record["path"])) if isinstance(record, dict) and record.get("path") else "",
@@ -792,7 +802,7 @@ def run_agy_command(
             print_fn(f"\n实例：{label} ({host})")
             print_fn(f"  配置：{settings_path}")
             if not plan["changed"]:
-                print_fn(f"  状态：已是最新（托管 {len(plan['new_record']['managed'])} 项，保留手写 {plan['preserved_user_count']} 项）")
+                print_fn(f"  状态：已是最新（共 {len(plan['new_record']['managed'])} 项）")
                 continue
             if plan["added"]:
                 print_fn(f"  新增（{len(plan['added'])}）：")
@@ -806,8 +816,6 @@ def run_agy_command(
                 print_fn(f"  移除（{len(plan['removed'])}）：")
                 for mid, mlabel in plan["removed"]:
                     print_fn(f"    - {mlabel}  [{mid}]")
-            if plan["preserved_user_count"]:
-                print_fn(f"  保留用户手写项：{plan['preserved_user_count']} 项")
             if plan.get("skill_action") == "add":
                 print_fn(f"  生图触发：+ 新增猫头鹰实例内 {OWL_IMAGE_SKILL_NAME}（调用 oktt agy-img，零常驻）")
             elif plan.get("skill_action") == "update":

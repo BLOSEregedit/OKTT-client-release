@@ -150,16 +150,15 @@ class AGYModelsTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertNotIn("gemini-helium-xhigh", owl_settings.read_text(encoding="utf-8"))
 
-            # Confirm 'y' writes ONLY owl_settings and preserves handwritten entry
+            # Confirm 'y' overwrites ONLY owl_settings with the cloud catalog
             logs.clear()
             rc = agy_models.run_agy_command(self.prefix, [], home=self.home, input_fn=lambda _: "y", print_fn=logs.append)
             self.assertEqual(rc, 0)
 
         owl_data = json.loads(owl_settings.read_text(encoding="utf-8"))
         models = owl_data["customModelsConfig"]["customModels"]
-        self.assertIn("gemini-helium-xhigh", models)
-        self.assertIn("claude-opus-5-5-high", models)
-        self.assertIn("my-handwritten", models)
+        self.assertEqual(models, SAMPLE_CATALOG["customModels"])
+        self.assertNotIn("my-handwritten", models)
         self.assertEqual(models["gemini-helium-xhigh"]["thinkingLevel"], "xhigh")
 
         # Non-owl instances remain untouched (including zero skill files written there)
@@ -172,7 +171,7 @@ class AGYModelsTests(unittest.TestCase):
         self.assertFalse((oauth_settings.parent / "skills/oktt-agy-img/SKILL.md").exists())
         self.assertFalse((other_settings.parent / "skills/oktt-agy-img/SKILL.md").exists())
 
-        # Cloud removes one model -> next run removes only managed model, keeps handwritten
+        # Cloud removes one model -> next run removes it locally
         shrunk = json.loads(json.dumps(SAMPLE_CATALOG))
         del shrunk["customModels"]["claude-opus-5-5-high"]
         with mock.patch.object(agy_models, "fetch_cloud_agy_models", return_value=shrunk):
@@ -181,12 +180,11 @@ class AGYModelsTests(unittest.TestCase):
         models_after = json.loads(owl_settings.read_text(encoding="utf-8"))["customModelsConfig"]["customModels"]
         self.assertNotIn("claude-opus-5-5-high", models_after)
         self.assertIn("gemini-helium-xhigh", models_after)
-        self.assertIn("my-handwritten", models_after)
 
-        # unconfigure_instances cleans up all managed models and managed skill, preserves handwritten entry
+        # unconfigure_instances cleans up all managed models and managed skill
         sync_instances.unconfigure_instances(self.prefix)
         models_restored = json.loads(owl_settings.read_text(encoding="utf-8"))["customModelsConfig"]["customModels"]
-        self.assertEqual(list(models_restored.keys()), ["my-handwritten"])
+        self.assertEqual(models_restored, {})
         self.assertNotIn("agy_models", sync_instances.load_state(self.prefix))
         self.assertFalse(owl_skill.exists())
         self.assertTrue(owl_dir.is_dir())
@@ -308,6 +306,104 @@ class AGYModelsTests(unittest.TestCase):
             self.assertIn("gemini-helium-xhigh", data["customModelsConfig"]["customModels"])
         self.assertEqual(json.loads(other_win_settings.read_text(encoding="utf-8")), {"modelProvider": "gemini"})
         self.assertTrue(cmd_dir.is_dir() and ps_dir.is_dir() and path_dir.is_dir())
+
+    def test_prefixed_keys_migrate_cleanly_and_display_raw_ids(self):
+        owl_dir, owl_settings = self._make_agy_instance(".agy-ok/antigravity-cli", {"modelProvider": "gemini"})
+        self._make_launcher(
+            "agy-ok",
+            f'#!/bin/sh\nexport GOOGLE_GEMINI_BASE_URL="https://owl.bbdao.vip/antigravity"\nexec agy --gemini_dir "{self.home / ".agy-ok"}" "$@"\n',
+        )
+        # Step 1: initial sync with legacy unprefixed keys + handwritten same-modelName & stale local entries
+        with mock.patch.object(agy_models, "fetch_cloud_agy_models", return_value=SAMPLE_CATALOG):
+            self.assertEqual(agy_models.run_agy_command(self.prefix, ["-y"], home=self.home, print_fn=lambda _: None), 0)
+        data = json.loads(owl_settings.read_text(encoding="utf-8"))
+        data["customModelsConfig"]["customModels"]["my-manual-flash"] = {
+            "modelName": "gemini-api://gemini-3-flash",
+            "label": "My Manual Flash",
+        }
+        data["customModelsConfig"]["customModels"]["stale-local-model"] = {
+            "modelName": "gemini-api://stale-local-model",
+            "label": "Stale Local Model",
+        }
+        owl_settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+        # Step 2: cloud switches to server-numbered sorted keys (001-, 002-, 003-, 999-)
+        prefixed_catalog = {
+            "schema_version": 1,
+            "status": "ready",
+            "mode": "auto",
+            "policy_version": 3,
+            "synced_at": "2026-12-22T02:15:00Z",
+            "customModels": {
+                "001-1-gemini-helium-xhigh": {
+                    "modelName": "gemini-api://gemini-helium-xhigh",
+                    "label": "Gemini Helium (XHigh)",
+                    "thinkingLevel": "xhigh",
+                    "supportsThinking": True,
+                },
+                "002-2-claude-opus-5-5-high": {
+                    "modelName": "gemini-api://claude-opus-5-5-high",
+                    "label": "Claude Opus 5.5 (High)",
+                    "thinkingLevel": "high",
+                    "supportsThinking": True,
+                },
+                "003-gemini-3-flash": {
+                    "modelName": "gemini-api://gemini-3-flash",
+                    "label": "Gemini 3 Flash",
+                },
+                "999-gemini-3.5-flash-lite": {
+                    "modelName": "gemini-api://gemini-3.5-flash-lite",
+                    "label": "Gemini 3.5 Flash Lite",
+                },
+            },
+        }
+        logs = []
+        with mock.patch.object(agy_models, "fetch_cloud_agy_models", return_value=prefixed_catalog):
+            rc = agy_models.run_agy_command(self.prefix, ["-y"], home=self.home, print_fn=logs.append)
+        self.assertEqual(rc, 0)
+
+        after = json.loads(owl_settings.read_text(encoding="utf-8"))["customModelsConfig"]["customModels"]
+        self.assertEqual(after, prefixed_catalog["customModels"])
+        self.assertNotIn("gemini-helium-xhigh", after)
+        self.assertNotIn("claude-opus-5-5-high", after)
+        self.assertNotIn("my-manual-flash", after)
+        self.assertNotIn("stale-local-model", after)
+
+        # Terminal output shows raw IDs in sorted order without numeric prefixes
+        added_lines = [line for line in logs if line.strip().startswith("+ ")]
+        updated_lines = [line for line in logs if line.strip().startswith("~ ")]
+        removed_lines = [line for line in logs if line.strip().startswith("- ")]
+        self.assertEqual(added_lines, ["    + Gemini 3.5 Flash Lite  [gemini-3.5-flash-lite]"])
+        self.assertEqual(
+            updated_lines,
+            [
+                "    ~ Gemini Helium (XHigh)  [gemini-helium-xhigh]",
+                "    ~ Claude Opus 5.5 (High)  [claude-opus-5-5-high]",
+                "    ~ Gemini 3 Flash  [gemini-3-flash]",
+            ],
+        )
+        self.assertEqual(removed_lines, ["    - Stale Local Model  [stale-local-model]"])
+
+        # Step 3: switching back to default unprefixed alphabetical catalog migrates cleanly back
+        logs_back = []
+        with mock.patch.object(agy_models, "fetch_cloud_agy_models", return_value=SAMPLE_CATALOG):
+            rc = agy_models.run_agy_command(self.prefix, ["-y"], home=self.home, print_fn=logs_back.append)
+        self.assertEqual(rc, 0)
+        back = json.loads(owl_settings.read_text(encoding="utf-8"))["customModelsConfig"]["customModels"]
+        self.assertEqual(back, SAMPLE_CATALOG["customModels"])
+        removed_back = [line for line in logs_back if line.strip().startswith("- ")]
+        self.assertEqual(
+            removed_back,
+            [
+                "    - Gemini 3 Flash  [gemini-3-flash]",
+                "    - Gemini 3.5 Flash Lite  [gemini-3.5-flash-lite]",
+            ],
+        )
+
+        # Clean rollback removes customModelsConfig completely when it did not exist originally
+        agy_models.unconfigure_agy_models(self.prefix)
+        self.assertEqual(json.loads(owl_settings.read_text(encoding="utf-8")), {"modelProvider": "gemini"})
+        self.assertTrue(owl_dir.is_dir())
 
 
 if __name__ == "__main__":
