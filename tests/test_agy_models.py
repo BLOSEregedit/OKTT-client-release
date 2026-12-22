@@ -162,10 +162,15 @@ class AGYModelsTests(unittest.TestCase):
         self.assertIn("my-handwritten", models)
         self.assertEqual(models["gemini-helium-xhigh"]["thinkingLevel"], "xhigh")
 
-        # Non-owl instances remain untouched
+        # Non-owl instances remain untouched (including zero skill files written there)
         self.assertEqual(json.loads(oauth_settings.read_text(encoding="utf-8")), {"theme": "dark"})
         self.assertEqual(json.loads(other_settings.read_text(encoding="utf-8")), {"modelProvider": "gemini"})
         self.assertEqual(json.loads(unbound_settings.read_text(encoding="utf-8")), {"modelProvider": "gemini"})
+        owl_skill = owl_dir / "skills/oktt-agy-img/SKILL.md"
+        self.assertTrue(owl_skill.is_file())
+        self.assertIn("oktt agy-img", owl_skill.read_text(encoding="utf-8"))
+        self.assertFalse((oauth_settings.parent / "skills/oktt-agy-img/SKILL.md").exists())
+        self.assertFalse((other_settings.parent / "skills/oktt-agy-img/SKILL.md").exists())
 
         # Cloud removes one model -> next run removes only managed model, keeps handwritten
         shrunk = json.loads(json.dumps(SAMPLE_CATALOG))
@@ -178,11 +183,12 @@ class AGYModelsTests(unittest.TestCase):
         self.assertIn("gemini-helium-xhigh", models_after)
         self.assertIn("my-handwritten", models_after)
 
-        # unconfigure_instances cleans up all managed models and preserves handwritten entry
+        # unconfigure_instances cleans up all managed models and managed skill, preserves handwritten entry
         sync_instances.unconfigure_instances(self.prefix)
         models_restored = json.loads(owl_settings.read_text(encoding="utf-8"))["customModelsConfig"]["customModels"]
         self.assertEqual(list(models_restored.keys()), ["my-handwritten"])
         self.assertNotIn("agy_models", sync_instances.load_state(self.prefix))
+        self.assertFalse(owl_skill.exists())
         self.assertTrue(owl_dir.is_dir())
 
     def test_empty_cloud_catalog_does_not_wipe_local(self):

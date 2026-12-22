@@ -562,7 +562,7 @@ def show_status(cli, agents):
         cli.get_console().print(line, markup=False)
 
 
-OKTT_VERSION = '1.2.0-tt0.5.9'
+OKTT_VERSION = '1.2.1-tt0.5.9'
 
 COMMAND_GUIDE = f"""OKTT 命令 (v{OKTT_VERSION})
   oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
@@ -575,7 +575,8 @@ COMMAND_GUIDE = f"""OKTT 命令 (v{OKTT_VERSION})
   oktt sidebar         打开实时会话侧边栏，按 q 退出
   oktt sidebar --once  打印一次侧边栏快照
   oktt theme           查看当前主题
-  oktt agy             从云端同步猫头鹰 AGY 扩展模型到本地配置
+  oktt agy             从云端同步猫头鹰 AGY 模型与生图触发配置
+  oktt agy-img         使用猫头鹰生图（默认 banana3，支持 --model / --ar / --size / --ref）
   oktt cli             检测并升级主流 AI CLI，同步全局规则软链接
   oktt update          检测并从 GitHub 升级 OKTT 客户端
   oktt setup           启用 OKTT 状态栏和实例自动接入
@@ -644,6 +645,13 @@ def main():
         try:
             from agy_models import run_agy_command
             return run_agy_command(prefix, argv[1:])
+        except (OSError, ValueError) as error:
+            print(f'OKTT：{error}', file=sys.stderr)
+            return 1
+    if argv and argv[0] == 'agy-img':
+        try:
+            from agy_image import run_agy_img_command
+            return run_agy_img_command(prefix, argv[1:])
         except (OSError, ValueError) as error:
             print(f'OKTT：{error}', file=sys.stderr)
             return 1

@@ -109,7 +109,7 @@ def validate_custom_models_payload(payload):
                 item[token_key] = val
         cleaned[key] = item
 
-    return {
+    result = {
         "schema_version": 1,
         "status": status,
         "mode": str(payload.get("mode") or "auto"),
@@ -117,6 +117,9 @@ def validate_custom_models_payload(payload):
         "synced_at": str(payload.get("synced_at") or ""),
         "customModels": cleaned,
     }
+    if isinstance(payload.get("image"), dict):
+        result["image"] = payload["image"]
+    return result
 
 
 def _is_windows():
@@ -547,6 +550,88 @@ def _plan_instance_changes(data, record, desired_models):
     }
 
 
+OWL_IMAGE_SKILL_NAME = "oktt-agy-img"
+OWL_IMAGE_SKILL_CONTENT = """---
+name: oktt-agy-img
+description: Generate or edit images in Owl/OK AGY sessions using `oktt agy-img` (defaults to Nano Banana 3, supports switching models, aspect ratio, resolution, and reference images). Use whenever the user asks to generate, draw, design, or edit an image under an Owl/OK AGY instance instead of the blocked built-in BYOK image generator.
+---
+
+# Owl/OK Image Generation (`oktt agy-img`)
+
+This AGY instance runs on Owl/OK (`modelProvider: "gemini"`), where AGY's built-in `image-generator` / `generate_image` tool is blocked in BYOK mode. Always use `oktt agy-img` instead.
+
+## Usage
+
+Run `oktt agy-img` directly via `run_command` (if the terminal sandbox blocks outbound network, retry with `BypassSandbox: true`; keep the command prefix cleanly `oktt agy-img ...` without shell wrappers or variable expansions so prefix auto-approval works):
+
+```sh
+oktt agy-img --prompt "<detailed image prompt>"
+```
+
+Optional flags:
+- `--model <name>`: switch model by alias or ID (e.g. `banana3`, `flash-image`, or any explicit model ID). Omit to use the cloud default (currently `gemini-nano-banana-3`).
+- `--ar <ratio>`: aspect ratio (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `4:5`, `5:4`, `21:9`). Omit unless the user requested one.
+- `--size <size>`: resolution (`1K`, `2K`, `4K`). Omit unless the user requested one.
+- `--ref <path>`: reference image path for editing or style transfer (repeatable).
+- `--output <path>`: target file path or directory (defaults to current working directory).
+- `--list`: show the current cloud default and available image models/aliases.
+
+After `oktt agy-img` saves the image, inspect it with `read_file` to verify visual quality before reporting the final file path to the user.
+"""
+
+
+def _owl_image_skill_path(config_dir):
+    return Path(config_dir) / "skills" / OWL_IMAGE_SKILL_NAME / "SKILL.md"
+
+
+def _skill_status(config_dir):
+    path = _owl_image_skill_path(config_dir)
+    if path.is_symlink():
+        return "symlink"
+    if not path.exists():
+        return "add"
+    try:
+        if path.read_text(encoding="utf-8") == OWL_IMAGE_SKILL_CONTENT:
+            return "same"
+    except OSError:
+        return "update"
+    return "update"
+
+
+def _write_owl_image_skill(config_dir):
+    path = _owl_image_skill_path(config_dir)
+    if path.is_symlink():
+        raise ValueError(f"拒绝写入符号链接：{path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".oktt-skill-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(OWL_IMAGE_SKILL_CONTENT)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+    return path
+
+
+def _remove_owl_image_skill(skill_path):
+    if not skill_path:
+        return
+    p = Path(skill_path)
+    if p.is_symlink() or not p.is_file():
+        return
+    with contextlib.suppress(OSError):
+        p.unlink()
+    with contextlib.suppress(OSError):
+        p.parent.rmdir()
+    with contextlib.suppress(OSError):
+        p.parent.parent.rmdir()
+
+
 def _find_agy_record_key(agy_map, config_dir):
     if config_dir in agy_map:
         return config_dir
@@ -564,17 +649,23 @@ def _apply_instance_plan(prefix, state, config_dir, settings_path, original_data
     record_key = _find_agy_record_key(agy_map, str(config_dir))
     rec = dict(plan["new_record"])
     rec["path"] = str(settings_path)
-    if rec["managed"]:
+    skill_path = _owl_image_skill_path(config_dir)
+    if plan.get("skill_action") in ("add", "update"):
+        _write_owl_image_skill(config_dir)
+    if skill_path.is_file() and not skill_path.is_symlink():
+        rec["skill_path"] = str(skill_path)
+    if rec["managed"] or rec.get("skill_path"):
         agy_map[record_key] = rec
     else:
         agy_map.pop(record_key, None)
     # Persist recovery metadata before touching settings.json.
     write_json(prefix / "instances.json", state)
 
-    current = read_settings(settings_path)
-    if current != original_data:
-        raise ValueError("配置正在变化，请重跑 oktt agy")
-    write_json(settings_path, plan["new_data"])
+    if plan.get("models_changed"):
+        current = read_settings(settings_path)
+        if current != original_data:
+            raise ValueError("配置正在变化，请重跑 oktt agy")
+        write_json(settings_path, plan["new_data"])
 
 
 def unconfigure_agy_models(prefix, *, locked=False):
@@ -605,6 +696,7 @@ def unconfigure_agy_models(prefix, *, locked=False):
                             if not cfg and not record.get("had_config", False):
                                 data.pop("customModelsConfig", None)
                         write_json(settings_path, data)
+            _remove_owl_image_skill(record.get("skill_path"))
             del agy_map[key]
         if not agy_map:
             state.pop("agy_models", None)
@@ -637,12 +729,16 @@ def run_agy_command(
 
     print_fn("正在获取云端 AGY 模型清单...")
     catalog = fetch_cloud_agy_models(url=url, timeout=timeout, _allow_insecure_test_url=_allow_insecure_test_url)
+    prefix = Path(prefix).resolve()
+    if isinstance(catalog.get("image"), dict) and catalog["image"].get("models"):
+        with contextlib.suppress(Exception):
+            from agy_image import save_image_catalog_cache
+            save_image_catalog_cache(prefix, catalog["image"])
     desired = catalog["customModels"]
     if catalog["status"] == "empty" and not desired:
         print_fn("云端尚未发布 AGY 模型清单（无活跃 AGY 账号或尚未同步），未修改任何本地配置。")
         return 0
 
-    prefix = Path(prefix).resolve()
     env = os.environ if environ is None else environ
     base_home = Path(home or Path.home()).expanduser()
 
@@ -674,6 +770,11 @@ def run_agy_command(
             data = read_settings(settings_path)
             existing_rec = agy_records.get(_find_agy_record_key(agy_records, directory))
             plan = _plan_instance_changes(data, existing_rec, desired)
+            skill_act = _skill_status(directory)
+            plan["models_changed"] = plan["changed"]
+            plan["skill_action"] = skill_act if skill_act in ("add", "update") else ""
+            if plan["skill_action"]:
+                plan["changed"] = True
             targets.append((directory, label, settings_path, base_url, source_tag, data, plan))
 
         if skipped:
@@ -707,6 +808,10 @@ def run_agy_command(
                     print_fn(f"    - {mlabel}  [{mid}]")
             if plan["preserved_user_count"]:
                 print_fn(f"  保留用户手写项：{plan['preserved_user_count']} 项")
+            if plan.get("skill_action") == "add":
+                print_fn(f"  生图触发：+ 新增猫头鹰实例内 {OWL_IMAGE_SKILL_NAME}（调用 oktt agy-img，零常驻）")
+            elif plan.get("skill_action") == "update":
+                print_fn(f"  生图触发：~ 更新猫头鹰实例内 {OWL_IMAGE_SKILL_NAME}")
 
         if not changed_targets:
             print_fn("\n✓ 所有猫头鹰 AGY 实例均已是最新。")

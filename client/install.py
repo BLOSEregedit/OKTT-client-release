@@ -191,7 +191,7 @@ SOFTWARE.
 """
 
 
-FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py", "cli_tools.py", "agy_models.py")
+FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py", "cli_tools.py", "agy_models.py", "agy_image.py")
 
 
 def installed_manifest(target):
@@ -202,9 +202,10 @@ def installed_manifest(target):
         raise ValueError("manifest symlink refused")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     files = {k: v for k, v in manifest.items() if k not in ("configuration", "configurations", "launcher")}
-    v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py", "agy_models.py"}
-    v2_files = set(FILES) - {"cli_tools.py", "agy_models.py"}
-    v3_files = set(FILES) - {"agy_models.py"}
+    v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py", "agy_models.py", "agy_image.py"}
+    v2_files = set(FILES) - {"cli_tools.py", "agy_models.py", "agy_image.py"}
+    v3_files = set(FILES) - {"agy_models.py", "agy_image.py"}
+    v4_files = set(FILES) - {"agy_image.py"}
     supported = (
         {"oktt.py", "cc-switch.js"},
         (v1_files - {"daily_runtime.zip"}) | {"oktt"},
@@ -213,6 +214,8 @@ def installed_manifest(target):
         v2_files | {"oktt", "LICENSE"},
         v3_files | {"oktt", "LICENSE"},
         v3_files | {"oktt.cmd", "LICENSE"},
+        v4_files | {"oktt", "LICENSE"},
+        v4_files | {"oktt.cmd", "LICENSE"},
         set(FILES) | {"oktt", "LICENSE"},
         set(FILES) | {"oktt.cmd", "LICENSE"},
     )
@@ -220,7 +223,7 @@ def installed_manifest(target):
         raise ValueError("invalid installation manifest")
     allowed = set(files) | {"manifest.json"}
     if "sync_instances.py" in files:
-        allowed |= {"instances.json"}
+        allowed |= {"instances.json", "agy-image-cache.json"}
     if any(p.name not in allowed or p.is_symlink() or not p.is_file() for p in target.iterdir()):
         raise ValueError("installation contains other files")
     for name, digest in files.items():
@@ -358,7 +361,7 @@ def perform_install(args):
                         (staged / name).write_bytes(data)
                     if not _is_windows():
                         (staged / bin_name).chmod(0o700)
-                    for name in ("instances.json",):
+                    for name in ("instances.json", "agy-image-cache.json"):
                         if (target / name).exists():
                             shutil.copy2(target / name, staged / name)
                     write_json(staged / "manifest.json", replacement)
