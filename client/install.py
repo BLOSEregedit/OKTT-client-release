@@ -191,7 +191,7 @@ SOFTWARE.
 """
 
 
-FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py", "cli_tools.py")
+FILES = ("oktt.py", "cc-switch.js", "sync_instances.py", "install.py", "daily_runtime.zip", "tt_setup.py", "cli_tools.py", "agy_models.py")
 
 
 def installed_manifest(target):
@@ -202,14 +202,17 @@ def installed_manifest(target):
         raise ValueError("manifest symlink refused")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     files = {k: v for k, v in manifest.items() if k not in ("configuration", "configurations", "launcher")}
-    v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py"}
-    v2_files = set(FILES) - {"cli_tools.py"}
+    v1_files = set(FILES) - {"tt_setup.py", "cli_tools.py", "agy_models.py"}
+    v2_files = set(FILES) - {"cli_tools.py", "agy_models.py"}
+    v3_files = set(FILES) - {"agy_models.py"}
     supported = (
         {"oktt.py", "cc-switch.js"},
         (v1_files - {"daily_runtime.zip"}) | {"oktt"},
         v1_files | {"oktt"},
         v1_files | {"oktt", "LICENSE"},
         v2_files | {"oktt", "LICENSE"},
+        v3_files | {"oktt", "LICENSE"},
+        v3_files | {"oktt.cmd", "LICENSE"},
         set(FILES) | {"oktt", "LICENSE"},
         set(FILES) | {"oktt.cmd", "LICENSE"},
     )
@@ -270,12 +273,18 @@ def remove_instances(target):
     spec = importlib.util.spec_from_file_location("oktt_sync", target / "sync_instances.py")
     module = importlib.util.module_from_spec(spec)
     previous = sys.dont_write_bytecode
+    target_str = str(target)
+    added_path = target_str not in sys.path
     try:
         sys.dont_write_bytecode = True
+        if added_path:
+            sys.path.insert(0, target_str)
         spec.loader.exec_module(module)
+        module.unconfigure_instances(target, locked=True)
     finally:
         sys.dont_write_bytecode = previous
-    module.unconfigure_instances(target, locked=True)
+        if added_path and target_str in sys.path:
+            sys.path.remove(target_str)
 
 
 def main():

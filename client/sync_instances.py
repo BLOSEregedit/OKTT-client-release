@@ -186,9 +186,13 @@ def discover_instances():
         if not cli_kind:
             continue
         directory = account.get('config_dir')
-        if isinstance(directory, str) and Path(directory).expanduser().is_absolute():
-            label = account.get('command_alias') or Path(directory).name
-            candidates.append((cli_kind, directory, label))
+        if isinstance(directory, str):
+            expanded_dir = os.path.expandvars(directory)
+            if '%USERPROFILE%' in expanded_dir.upper():
+                expanded_dir = expanded_dir.replace('%USERPROFILE%', str(home)).replace('%userprofile%', str(home)).replace('\\', os.sep)
+            if Path(expanded_dir).expanduser().is_absolute():
+                label = account.get('command_alias') or Path(expanded_dir).name
+                candidates.append((cli_kind, expanded_dir, label))
 
     # The default directories remain discoverable with an environment override.
     candidates.append(('codex', str(home / '.codex'), 'Codex'))
@@ -214,7 +218,7 @@ def discover_instances():
         path = resolvers[cli_kind](Path(directory).expanduser())
         if path is None:
             continue
-        key = (cli_kind, str(path))
+        key = (cli_kind, os.path.normcase(str(path)))
         if key in seen:
             continue
         seen.add(key)
@@ -243,7 +247,7 @@ def read_hooks(path):
 def read_settings(path):
     if path.is_symlink():
         raise ValueError('configuration symlink refused')
-    data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    data = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
     if not isinstance(data, dict):
         raise ValueError('invalid settings')
     return data
@@ -502,6 +506,11 @@ def unconfigure_instances(prefix, locked=False, *, keep_disabled=False):
                 _unconfigure_statusline_record(prefix, state, record_key, record, keep_disabled)
             else:
                 _unconfigure_codex_record(prefix, state, record_key, record, keep_disabled)
+        try:
+            from agy_models import unconfigure_agy_models
+            unconfigure_agy_models(prefix, locked=True)
+        except ImportError:
+            pass
 
 
 def show_status(cli, agents):
@@ -553,9 +562,9 @@ def show_status(cli, agents):
         cli.get_console().print(line, markup=False)
 
 
-OKTT_VERSION = '1.1.2-tt0.5.9'
+OKTT_VERSION = '1.2.0-tt0.5.9'
 
-COMMAND_GUIDE = """OKTT 命令
+COMMAND_GUIDE = f"""OKTT 命令 (v{OKTT_VERSION})
   oktt                 自动接入 Codex、Claude、AGY 实例并显示日报
   oktt daily           查看每日用量和年度热力图
   oktt weekly          按周查看用量
@@ -566,6 +575,7 @@ COMMAND_GUIDE = """OKTT 命令
   oktt sidebar         打开实时会话侧边栏，按 q 退出
   oktt sidebar --once  打印一次侧边栏快照
   oktt theme           查看当前主题
+  oktt agy             从云端同步猫头鹰 AGY 扩展模型到本地配置
   oktt cli             检测并升级主流 AI CLI，同步全局规则软链接
   oktt update          检测并从 GitHub 升级 OKTT 客户端
   oktt setup           启用 OKTT 状态栏和实例自动接入
@@ -627,6 +637,13 @@ def main():
         try:
             from cli_tools import run_cli_command
             return run_cli_command(argv[1:])
+        except (OSError, ValueError) as error:
+            print(f'OKTT：{error}', file=sys.stderr)
+            return 1
+    if argv and argv[0] == 'agy':
+        try:
+            from agy_models import run_agy_command
+            return run_agy_command(prefix, argv[1:])
         except (OSError, ValueError) as error:
             print(f'OKTT：{error}', file=sys.stderr)
             return 1

@@ -1,6 +1,6 @@
 # OKTT 客户端
 
-OKTT v1.1.2-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
+OKTT v1.2.0-tt0.5.9 基于 stormzhang 的 Token Tracker v0.5.9 定制，支持 macOS、Linux 与 Windows 10/11，复用其报表、主题与侧边栏，增加 OKTT 额度展示、Codex／Claude Code／AGY 三端自动接入、`oktt agy` 云端扩展模型同步、CC Switch 卡片、`oktt cli` 工具管理及 `oktt update` 客户端自升级。OKTT 自有代码采用 MIT，随包保留原版 TT 的版权声明和第三方依赖许可。[原版 TT](https://github.com/stormzhang/token-tracker) · [上游 v0.5.9 许可证](https://github.com/stormzhang/token-tracker/blob/v0.5.9/LICENSE)
 
 ## 安装与升级
 
@@ -47,6 +47,7 @@ oktt
 | `oktt theme list` | 列出可用主题 |
 | `oktt theme preview nord` | 预览指定主题 |
 | `oktt theme set nord` | 保存指定主题 |
+| `oktt agy` | 从云端同步猫头鹰 AGY 扩展模型到本地配置（支持 `--check` 预览与 `-y`） |
 | `oktt cli` | 检测并按官方脚本升级/安装主流 AI CLI，同步全局规则软链 |
 | `oktt update` | 从 GitHub Releases 比对版本并校验 SHA-256 后原地升级 OKTT |
 | `oktt setup` | 启用 OKTT 接入 |
@@ -61,6 +62,8 @@ oktt
 `oktt status` 和 `oktt dashboard` 保留原版状态面板，并按当前接入配置显示 OKTT 额度。官方直登继续使用原版额度，猫头鹰入口采用成员接口的已完成结果。首次查询或快照缺失时，相应额度可能暂时省略，后台刷新后再次查询即可。
 
 `oktt setup` 启用 Codex、Claude Code 和 AGY 的默认、环境变量、One 登记与隔离实例目录接入，并恢复本安装显式登记的状态栏配置。`oktt unsetup` 撤销本安装登记的 Hook 和状态栏，恢复此前配置，并暂停后续无参数运行的自动接入。再次执行 `oktt setup` 可重新启用，单独手动停用的实例仍保持停用。完整卸载使用安装包的 `--uninstall`。
+
+`oktt agy` 从云端 `https://ok.bbdao.vip/oktt/agy-models.json` 获取猫头鹰 AGY 扩展模型清单，扫描本机 AGY 实例并严格仅处理 `modelProvider` 为 `"gemini"` 且明确指向猫头鹰地址（`owl.bbdao.vip` / `ok.bbdao.vip`）的实例，绝不触碰 Google OAuth 直登或其他地址的实例，也不读取任何 API Key。展示变更预览并经确认后原子写入 `customModelsConfig.customModels`，完整保留用户手写项，并在 `oktt unsetup` 或卸载时自动回滚托管项。
 
 `oktt cli` 并发检测 `claude`、`codex`、`antigravity`（`agy`）、`grok`、`kimi`、`deepseek`（`dsh`）的本地与官方最新版本，列出可升级和未安装项供选择：已安装走各自官方升级命令，若检测到桌面端托管 `codex` 则先备份包装脚本并切换为官方独立 CLI；若用户目录下的工具自更新失败或暂存未立即生效（如 `kimi upgrade`），自动回退到带原目录环境变量的官方脚本（macOS／Linux 走 `curl`，Windows 走 PowerShell `.ps1`）升级并复检；未安装按平台走官方安装脚本；最后按事务备份方式将全部默认及隔离 CLI 目录的规则文件同步至 `~/.agents/AGENTS.md`（Kimi Code 原生直读不建链接；Windows 无软链权限时自动降级为 NTFS 硬链接或复制），校验有效后自动删除本次临时备份。
 
