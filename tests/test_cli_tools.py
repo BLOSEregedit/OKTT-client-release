@@ -57,11 +57,16 @@ class CliToolsTests(unittest.TestCase):
             cli_tools.CliStatus(specs["antigravity"], "", "", "1.5.27"),
             cli_tools.CliStatus(specs["grok"], "", "", "1.0.106"),
             cli_tools.CliStatus(specs["kimi"], "", "", "2.9.1"),
-            cli_tools.CliStatus(specs["deepseek"], "", "", "0.2.2-rc.5"),
+            cli_tools.CliStatus(specs["minimax"], "", "", "0.9.3"),
+            cli_tools.CliStatus(specs["qoder"], "", "", "1.2.7"),
+            cli_tools.CliStatus(specs["trae"], "", "", "0.226.0"),
         ]
         versions_after = {
             "codex": ("/bin/codex", "0.175.0"),
             "antigravity": ("/bin/agy", "1.5.27"),
+            "minimax": (str(self.home / ".minimax-code/bin/mcode"), "0.9.3"),
+            "qoder": (str(self.home / ".local/bin/qoder"), "1.2.7"),
+            "trae": (str(self.home / ".local/bin/traecli"), "0.226.0"),
         }
         curl_installed = {"done": False}
         executed = []
@@ -72,7 +77,7 @@ class CliToolsTests(unittest.TestCase):
             return f"/bin/{cmd}" if cmd in ("bash", "sh") else ""
 
         def fake_run(cmd, **kwargs):
-            executed.append((cmd, kwargs.get("input")))
+            executed.append((cmd, kwargs.get("input"), kwargs.get("env")))
             if cmd[:2] == ["brew", "install"] and cmd[2] == "curl":
                 curl_installed["done"] = True
                 return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -84,7 +89,7 @@ class CliToolsTests(unittest.TestCase):
             return versions_after.get(spec.key, ("", ""))
 
         logs = []
-        answers = iter(["1,2,5"])  # codex (updatable), antigravity (curl install), deepseek (manual hint)
+        answers = iter(["1,2,5,6,7"])  # codex, antigravity, minimax, qoder, trae
         with patch.object(cli_tools, "check_all_clis", return_value=statuses), \
              patch.object(cli_tools, "find_cli_binary", side_effect=fake_find), \
              patch.object(cli_tools, "_curl_install_command", return_value=["brew", "install", "curl"]), \
@@ -98,13 +103,25 @@ class CliToolsTests(unittest.TestCase):
         self.assertIn("Claude Code (claude) 版本 2.1.340 已是最新版本", joined)
         self.assertIn("1. Codex (codex)  0.174.0-alpha.17 -> 0.175.0（可升级）", joined)
         self.assertIn("2. Antigravity (agy)  未安装（可安装最新版本 1.5.27）", joined)
+        self.assertIn("5. MiniMax Code (mcode)  未安装（可安装最新版本 0.9.3）", joined)
+        self.assertIn("6. Qoder (qoder)  未安装（可安装最新版本 1.2.7）", joined)
+        self.assertIn("7. TRAE CLI (traecli)  未安装（可安装最新版本 0.226.0）", joined)
         self.assertEqual(executed[0][0], ["brew", "install", "curl"])
         self.assertEqual(executed[1][0], ["/bin/codex", "update"])
         self.assertEqual(executed[2][0], ["/usr/bin/curl", "-fsSL", "https://antigravity.google/cli/install.sh"])
         self.assertEqual(executed[3][0], ["/bin/bash", "-s"])
+        self.assertEqual(executed[4][0], ["/usr/bin/curl", "-fsSL", "https://filecdn.minimax.chat/public/install.sh"])
+        self.assertEqual(executed[5][0], ["/bin/bash", "-s"])
+        self.assertEqual(executed[6][0], ["/usr/bin/curl", "-fsSL", "https://qoder.com/install"])
+        self.assertEqual(executed[7][0], ["/bin/bash", "-s"])
+        self.assertEqual(executed[8][0], ["/usr/bin/curl", "-fsSL", "https://trae.cn/trae-cli/install.sh"])
+        self.assertEqual(executed[9][0], ["/bin/sh", "-s"])
+        self.assertEqual(executed[9][2]["TRAECLI_INSTALL_ASSUME_YES"], "1")
         self.assertIn("✓ Codex 已更新至 0.175.0", joined)
         self.assertIn("✓ Antigravity 已更新至 1.5.27", joined)
-        self.assertIn("npm install -g @deepseek-ai/dsh@latest", joined)
+        self.assertIn("✓ MiniMax Code 已更新至 0.9.3", joined)
+        self.assertIn("✓ Qoder 已更新至 1.2.7", joined)
+        self.assertIn("✓ TRAE CLI 已更新至 0.226.0", joined)
 
     def test_wget_fallback_when_curl_unavailable(self):
         spec = next(s for s in cli_tools.CLI_SPECS if s.key == "claude")
@@ -147,6 +164,10 @@ class CliToolsTests(unittest.TestCase):
         claude_work = self.home / ".claude-work"
         claude_work.mkdir()
         (claude_work / "CLAUDE.md").write_text("# Global Rules\nUse strict verification.\n", encoding="utf-8")
+        minimax_work = self.home / ".minimax-work"
+        minimax_work.mkdir()
+        (self.home / ".minimax-code").mkdir()
+        (self.home / ".minimax-code-install-logs").mkdir()
 
         one = self.home / "Library/Application Support/One/settings.json"
         one.parent.mkdir(parents=True)
@@ -169,10 +190,13 @@ class CliToolsTests(unittest.TestCase):
             self.home / ".claude/CLAUDE.md",
             self.home / ".grok/AGENTS.md",
             self.home / ".config/opencode/AGENTS.md",
-            self.home / ".dsh/AGENTS.md",
+            self.home / ".minimax/AGENTS.md",
+            self.home / ".qoder/AGENTS.md",
+            self.home / ".trae/AGENTS.md",
             codex_ok / "AGENTS.md",
             agy_work / "GEMINI.md",
             claude_work / "CLAUDE.md",
+            minimax_work / "AGENTS.md",
         ]
         for target in expected_targets:
             self.assertTrue(target.is_symlink(), f"missing symlink: {target}")
@@ -180,6 +204,9 @@ class CliToolsTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "# Global Rules\nUse strict verification.\n")
 
         self.assertFalse((self.home / ".kimi-code/AGENTS.md").exists())
+        self.assertFalse((self.home / ".minimax-code/AGENTS.md").exists())
+        self.assertFalse((self.home / ".minimax-code-install-logs/AGENTS.md").exists())
+        self.assertFalse((self.home / ".dsh/AGENTS.md").exists())
         self.assertEqual((codex_ok / "auth.json").read_text(), '{"secret":"keep-me"}')
         backups = list((self.home / ".cache/oktt").glob("rules-backup-*"))
         self.assertEqual(backups, [])
@@ -476,6 +503,83 @@ class CliToolsTests(unittest.TestCase):
         self.assertEqual(rc2, 0, "\n".join(copy_logs))
         self.assertIn("文件复制", "\n".join(copy_logs))
         self.assertEqual((copy_target / "GEMINI.md").read_text(encoding="utf-8"), "# Win Global Rules\n")
+
+    def test_new_cli_specs_versions_qoder_fallback_and_installer_options(self):
+        keys = [s.key for s in cli_tools.CLI_SPECS]
+        self.assertEqual(keys, ["claude", "codex", "antigravity", "grok", "kimi", "minimax", "qoder", "trae"])
+        self.assertNotIn("deepseek", keys)
+        self.assertNotIn("zcode", keys)
+        for spec in cli_tools.CLI_SPECS:
+            self.assertTrue(spec.install_url.startswith("https://"), spec.key)
+            self.assertTrue(spec.win_install_url.startswith("https://"), spec.key)
+            self.assertTrue(spec.update_cmd, spec.key)
+
+        specs = {s.key: s for s in cli_tools.CLI_SPECS}
+        payloads = {
+            "https://registry.npmjs.org/@minimax-ai/code/latest": '{"version":"0.9.3"}',
+            "https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/channels/manifest.json": '{"latest":"1.2.7"}',
+            "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/public/stable/latest.json": '{"version":"0.226.0"}',
+        }
+        with patch.object(cli_tools, "_fetch_text", side_effect=lambda url, **kw: payloads[url]):
+            self.assertEqual(cli_tools.fetch_remote_version(specs["minimax"]), "0.9.3")
+            self.assertEqual(cli_tools.fetch_remote_version(specs["qoder"]), "1.2.7")
+            self.assertEqual(cli_tools.fetch_remote_version(specs["trae"]), "0.226.0")
+
+        # Qoder detection ignores Desktop IDE wrapper and falls back to qodercli.
+        ide_qoder = self.home / ".local/bin/qoder"
+        ide_qoder.parent.mkdir(parents=True, exist_ok=True)
+        ide_qoder.write_text('#!/bin/sh\nexec "/Applications/Qoder.app/Contents/Resources/app/bin/qoder" "$@"\n', encoding="utf-8")
+        ide_qoder.chmod(0o755)
+        cli_qoder = self.home / ".qoder/bin/qodercli"
+        cli_qoder.parent.mkdir(parents=True, exist_ok=True)
+        cli_qoder.write_text("#!/bin/sh\necho 1.2.6\n", encoding="utf-8")
+        cli_qoder.chmod(0o755)
+
+        def fake_find_qoder(cmd, home=None):
+            if cmd == "qoder":
+                return str(ide_qoder)
+            if cmd == "qodercli":
+                return str(cli_qoder)
+            return ""
+
+        with patch.object(cli_tools, "find_cli_binary", side_effect=fake_find_qoder), \
+             patch.object(cli_tools.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "qodercli 1.2.6\n", "")):
+            found_bin, found_ver = cli_tools.detect_local_version(specs["qoder"], home=self.home)
+        self.assertEqual(found_bin, str(cli_qoder))
+        self.assertEqual(found_ver, "1.2.6")
+
+        # MiniMax preserves managed install prefix only when install.json exists.
+        mcode_root = self.home / ".minimax-code"
+        mcode_bin = mcode_root / "bin/mcode"
+        mcode_bin.parent.mkdir(parents=True, exist_ok=True)
+        mcode_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        env_no_receipt, _ = cli_tools._installer_options(specs["minimax"], binary_path=str(mcode_bin), home=self.home)
+        self.assertEqual(env_no_receipt.get("MCODE_NO_MODIFY_PATH"), "1")
+        self.assertNotIn("MCODE_INSTALL_DIR", env_no_receipt)
+        (mcode_root / "install.json").write_text('{"product":"minimax-code"}', encoding="utf-8")
+        env_with_receipt, _ = cli_tools._installer_options(specs["minimax"], binary_path=str(mcode_bin), home=self.home)
+        self.assertEqual(env_with_receipt.get("MCODE_INSTALL_DIR"), str(mcode_root))
+        env_fresh, _ = cli_tools._installer_options(specs["minimax"], binary_path="", home=self.home)
+        self.assertNotIn("MCODE_NO_MODIFY_PATH", env_fresh)
+
+        # TRAE requires curl (no wget fallback) and passes non-interactive + install dir env vars.
+        trae_bin = self.home / ".local/bin/traecli"
+        trae_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        trae_env, _ = cli_tools._installer_options(specs["trae"], binary_path=str(trae_bin), home=self.home)
+        self.assertEqual(trae_env.get("TRAECLI_INSTALL_ASSUME_YES"), "1")
+        self.assertEqual(trae_env.get("TRAECLI_INSTALL_DIR"), str(trae_bin.parent))
+
+        ok, reason = cli_tools._run_official_installer(specs["trae"], "", home=self.home, print_fn=lambda _: None)
+        self.assertFalse(ok)
+        self.assertIn("需要 curl", reason)
+
+        # Windows search dirs include MiniMax, Qoder, and TRAE default locations.
+        with patch.object(cli_tools, "_is_windows", return_value=True), \
+             patch.dict(os.environ, {"LOCALAPPDATA": str(self.home / "AppData/Local")}, clear=False):
+            win_dirs = cli_tools._search_dirs(home=self.home)
+        self.assertIn(self.home / ".minimax-code", win_dirs)
+        self.assertIn(self.home / ".qoder/bin", win_dirs)
+        self.assertIn(self.home / "AppData/Local/Programs/TraeCLI/bin", win_dirs)
 
 
 if __name__ == "__main__":

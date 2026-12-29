@@ -45,6 +45,7 @@ class CliSpec:
     manual_hint: str
     win_install_url: str = ""
     win_manual_hint: str = ""
+    fallback_commands: tuple[str, ...] = ()
 
 
 CLI_SPECS = (
@@ -119,18 +120,47 @@ CLI_SPECS = (
         win_manual_hint="irm https://code.kimi.com/kimi-code/install.ps1 | iex",
     ),
     CliSpec(
-        key="deepseek",
-        name="DeepSeek",
-        command="dsh",
-        version_kind="deepseek",
-        update_cmd=(),
-        install_url="",
-        install_shell="",
+        key="minimax",
+        name="MiniMax Code",
+        command="mcode",
+        version_kind="minimax",
+        update_cmd=("mcode", "update"),
+        install_url="https://filecdn.minimax.chat/public/install.sh",
+        install_shell="bash",
+        supports_wget=True,
+        manual_url="https://github.com/MiniMax-AI/minimax-code",
+        manual_hint="curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash",
+        win_install_url="https://filecdn.minimax.chat/public/install.ps1",
+        win_manual_hint="irm https://filecdn.minimax.chat/public/install.ps1 | iex",
+    ),
+    CliSpec(
+        key="qoder",
+        name="Qoder",
+        command="qoder",
+        version_kind="qoder",
+        update_cmd=("qoder", "update"),
+        install_url="https://qoder.com/install",
+        install_shell="bash",
+        supports_wget=True,
+        manual_url="https://docs.qoder.com/cli/installation",
+        manual_hint="curl -fsSL https://qoder.com/install | bash",
+        win_install_url="https://qoder.com/install.ps1",
+        win_manual_hint="irm https://qoder.com/install.ps1 | iex",
+        fallback_commands=("qodercli",),
+    ),
+    CliSpec(
+        key="trae",
+        name="TRAE CLI",
+        command="traecli",
+        version_kind="trae",
+        update_cmd=("traecli", "update"),
+        install_url="https://trae.cn/trae-cli/install.sh",
+        install_shell="sh",
         supports_wget=False,
-        manual_url="https://github.com/deepseek-ai/deepseek-harness",
-        manual_hint="npm install -g @deepseek-ai/dsh@latest",
-        win_install_url="",
-        win_manual_hint="npm install -g @deepseek-ai/dsh@latest",
+        manual_url="https://trae.cn/trae-cli/install.sh",
+        manual_hint='sh -c "$(curl -fsSL https://trae.cn/trae-cli/install.sh)"',
+        win_install_url="https://trae.cn/trae-cli/install.ps1",
+        win_manual_hint="irm https://trae.cn/trae-cli/install.ps1 | iex",
     ),
 )
 
@@ -185,8 +215,14 @@ def _search_dirs(home=None):
             base / ".local/bin",
             base / ".kimi-code/bin",
             base / ".grok/bin",
-            base / ".dsh/bin",
+            base / ".minimax-code",
+            base / ".minimax-code/bin",
+            base / ".qoder/bin",
         ]
+        localappdata = os.environ.get("LOCALAPPDATA")
+        if localappdata:
+            dirs.append(Path(localappdata) / "Programs/TraeCLI/bin")
+        dirs.append(base / "AppData/Local/Programs/TraeCLI/bin")
         appdata = os.environ.get("APPDATA")
         if appdata:
             dirs.append(Path(appdata) / "npm")
@@ -195,7 +231,8 @@ def _search_dirs(home=None):
         base / ".local/bin",
         base / ".kimi-code/bin",
         base / ".grok/bin",
-        base / ".dsh/bin",
+        base / ".minimax-code/bin",
+        base / ".qoder/bin",
         Path("/opt/homebrew/bin"),
         Path("/usr/local/bin"),
         Path("/usr/bin"),
@@ -215,8 +252,34 @@ def find_cli_binary(command, home=None):
     return ""
 
 
+def _is_qoder_desktop_binary(binary_path):
+    if not binary_path:
+        return False
+    path = Path(binary_path).expanduser()
+    resolved = str(path)
+    with contextlib.suppress(OSError):
+        resolved = str(path.resolve())
+    norm = resolved.replace("\\", "/")
+    if "Qoder.app" in norm or "/Qoder/resources/app/bin/" in norm:
+        return True
+    with contextlib.suppress(OSError):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 8192:
+            head = path.read_text(encoding="utf-8", errors="ignore")
+            if "Qoder.app" in head or "Qoder/resources/app" in head:
+                return True
+    return False
+
+
 def detect_local_version(spec, home=None):
-    binary = find_cli_binary(spec.command, home=home)
+    binary = ""
+    for cmd in (spec.command, *spec.fallback_commands):
+        candidate = find_cli_binary(cmd, home=home)
+        if not candidate:
+            continue
+        if spec.key == "qoder" and cmd == "qoder" and _is_qoder_desktop_binary(candidate):
+            continue
+        binary = candidate
+        break
     if not binary:
         return "", ""
     try:
@@ -303,8 +366,16 @@ def fetch_remote_version(spec, home=None):
     if kind == "kimi":
         parsed = parse_semver(_fetch_text("https://code.kimi.com/kimi-code/latest"))
         return parsed[1] if parsed else ""
-    if kind == "deepseek":
-        data = json.loads(_fetch_text("https://registry.npmjs.org/@deepseek-ai/dsh/latest"))
+    if kind == "minimax":
+        data = json.loads(_fetch_text("https://registry.npmjs.org/@minimax-ai/code/latest"))
+        parsed = parse_semver(data.get("version", ""))
+        return parsed[1] if parsed else ""
+    if kind == "qoder":
+        data = json.loads(_fetch_text("https://qoder-ide.oss-accelerate.aliyuncs.com/qodercli/channels/manifest.json"))
+        parsed = parse_semver(data.get("latest", ""))
+        return parsed[1] if parsed else ""
+    if kind == "trae":
+        data = json.loads(_fetch_text("https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2/public/stable/latest.json"))
         parsed = parse_semver(data.get("version", ""))
         return parsed[1] if parsed else ""
     return ""
@@ -387,6 +458,17 @@ def _installer_options(spec, binary_path="", home=None):
     elif spec.key == "antigravity":
         if in_home and bin_parent is not None and bin_parent.resolve() != (base / ".local/bin"):
             extra_args = ["--", "--dir", str(bin_parent)]
+    elif spec.key == "minimax":
+        if binary_path:
+            env["MCODE_NO_MODIFY_PATH"] = "1"
+        if in_home and bin_parent is not None:
+            candidate_root = bin_parent.parent if bin_parent.name == "bin" else bin_parent
+            if (candidate_root / "install.json").is_file():
+                env["MCODE_INSTALL_DIR"] = str(candidate_root)
+    elif spec.key == "trae":
+        env["TRAECLI_INSTALL_ASSUME_YES"] = "1"
+        if in_home and bin_parent is not None:
+            env["TRAECLI_INSTALL_DIR"] = str(bin_parent)
     return env, extra_args
 
 
@@ -605,7 +687,9 @@ def discover_rule_targets(home=None, environ=None):
         base / ".claude/CLAUDE.md",
         base / ".grok/AGENTS.md",
         base / ".config/opencode/AGENTS.md",
-        base / ".dsh/AGENTS.md",
+        base / ".minimax/AGENTS.md",
+        base / ".qoder/AGENTS.md",
+        base / ".trae/AGENTS.md",
     ]
     kind_to_file = {
         "claude": "CLAUDE.md",
@@ -615,9 +699,15 @@ def discover_rule_targets(home=None, environ=None):
         "gemini": "GEMINI.md",
         "codex": "AGENTS.md",
         "grok": "AGENTS.md",
-        "dsh": "AGENTS.md",
-        "deepseek": "AGENTS.md",
         "opencode": "AGENTS.md",
+        "minimax": "AGENTS.md",
+        "minimax-code": "AGENTS.md",
+        "mcode": "AGENTS.md",
+        "qoder": "AGENTS.md",
+        "qodercli": "AGENTS.md",
+        "trae": "AGENTS.md",
+        "traecli": "AGENTS.md",
+        "trae-cli": "AGENTS.md",
     }
     one_paths = [
         base / "Library/Application Support/One/settings.json",
@@ -646,21 +736,32 @@ def discover_rule_targets(home=None, environ=None):
                     if fname and isinstance(cfg_dir, str) and cfg_dir:
                         candidates.append(Path(cfg_dir).expanduser() / fname)
 
-    for env_key, fname in (("CODEX_HOME", "AGENTS.md"), ("CLAUDE_CONFIG_DIR", "CLAUDE.md"), ("DSH_HOME", "AGENTS.md")):
+    for env_key, fname in (
+        ("CODEX_HOME", "AGENTS.md"),
+        ("CLAUDE_CONFIG_DIR", "CLAUDE.md"),
+        ("MINIMAX_DATA_DIR", "AGENTS.md"),
+        ("QODER_CONFIG_DIR", "AGENTS.md"),
+        ("TRAE_HOME", "AGENTS.md"),
+    ):
         val = env.get(env_key)
         if val:
             candidates.append(Path(val).expanduser() / fname)
 
+    excluded_dirs = {".minimax-code", ".minimax-code-install-logs"}
     for prefix, fname in (
         (".codex-", "AGENTS.md"),
         (".claude-", "CLAUDE.md"),
         (".agy-", "GEMINI.md"),
         (".gemini-", "GEMINI.md"),
         (".grok-", "AGENTS.md"),
-        (".dsh-", "AGENTS.md"),
+        (".minimax-", "AGENTS.md"),
+        (".qoder-", "AGENTS.md"),
+        (".trae-", "AGENTS.md"),
     ):
         with contextlib.suppress(OSError):
             for entry in sorted(base.iterdir()):
+                if entry.name in excluded_dirs:
+                    continue
                 if entry.name.startswith(prefix) and not entry.is_symlink() and entry.is_dir():
                     candidates.append(entry / fname)
 
