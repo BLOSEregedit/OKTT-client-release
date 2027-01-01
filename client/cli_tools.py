@@ -1142,14 +1142,11 @@ def _download_binary(url, dest_path, timeout=120):
         return hasher.hexdigest()
 
 
-def run_oktt_update(prefix, current_version, options, *, home=None, input_fn=input, print_fn=print, repo_url=OKTT_RELEASE_REPO):
+def run_oktt_update(prefix, current_version, options, *, home=None, print_fn=print, repo_url=OKTT_RELEASE_REPO):
     check_only = False
-    auto_yes = False
     for opt in options:
         if opt == "--check":
             check_only = True
-        elif opt in ("-y", "--yes"):
-            auto_yes = True
         else:
             raise ValueError(f"update 不支持参数: {opt}")
     try:
@@ -1174,12 +1171,6 @@ def run_oktt_update(prefix, current_version, options, *, home=None, input_fn=inp
         if not (prefix_path / "manifest.json").is_file() or prefix_path != expected_prefix:
             print_fn(f"当前运行目录并非标准安装路径 ({expected_prefix})，请手动下载新版安装包升级：{release_url}")
             return 1
-
-        if not auto_yes:
-            ans = input_fn("是否立即下载、校验并升级？[Y/n]：").strip().lower()
-            if ans and ans not in ("y", "yes"):
-                print_fn("已取消。")
-                return 0
 
         asset_base = f"{repo_url.rstrip('/')}/releases/download/{urllib.parse.quote(tag, safe='')}"
         sums_text = _fetch_text(f"{asset_base}/SHA256SUMS")

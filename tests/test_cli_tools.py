@@ -415,9 +415,9 @@ class CliToolsTests(unittest.TestCase):
              patch.object(cli_tools, "_fetch_text", return_value=("0" * 64 + "  oktt-client.zip\n")), \
              patch.object(cli_tools, "_download_binary", side_effect=fake_download):
             with self.assertRaises(ValueError):
-                cli_tools.run_oktt_update(prefix, "1.0.1-tt0.5.9", ["-y"], home=self.home, print_fn=lambda _: None)
+                cli_tools.run_oktt_update(prefix, "1.0.1-tt0.5.9", [], home=self.home, print_fn=lambda _: None)
 
-        # 3. Matching SHA256SUMS upgrades in place via real subprocess with isolated HOME
+        # 3. Matching SHA256SUMS upgrades in place directly without interactive confirmation
         update_logs = []
         orig_run = subprocess.run
 
@@ -428,10 +428,14 @@ class CliToolsTests(unittest.TestCase):
         with patch.object(cli_tools, "fetch_latest_oktt_release", return_value=("v1.0.2-tt0.5.9", "https://example.invalid/releases/tag/v1.0.2-tt0.5.9")), \
              patch.object(cli_tools, "_fetch_text", return_value=(digest + "  oktt-client.zip\n")), \
              patch.object(cli_tools, "_download_binary", side_effect=fake_download), \
-             patch.object(cli_tools.subprocess, "run", side_effect=isolated_run):
-            rc = cli_tools.run_oktt_update(prefix, "1.0.1-tt0.5.9", ["-y"], home=self.home, print_fn=update_logs.append)
+             patch.object(cli_tools.subprocess, "run", side_effect=isolated_run), \
+             patch("builtins.input", side_effect=AssertionError("update should not prompt")):
+            rc = cli_tools.run_oktt_update(prefix, "1.0.1-tt0.5.9", [], home=self.home, print_fn=update_logs.append)
         self.assertEqual(rc, 0, "\n".join(update_logs))
-        self.assertIn("✓ OKTT 已升级到 1.0.2-tt0.5.9。", "\n".join(update_logs))
+        joined_update = "\n".join(update_logs)
+        self.assertIn("当前版本：1.0.1-tt0.5.9", joined_update)
+        self.assertIn("最新版本：1.0.2-tt0.5.9", joined_update)
+        self.assertIn("✓ OKTT 已升级到 1.0.2-tt0.5.9。", joined_update)
         self.assertIn('"keep"', state_file.read_text())
 
         # 4. Already up to date prints confirmation without hitting download
@@ -441,9 +445,10 @@ class CliToolsTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("已是最新版本", "\n".join(up_logs))
 
-        bad = orig_run(["oktt", "update", "--unknown"], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertIn("不支持参数", bad.stderr)
+        for bad_opt in ("-y", "--unknown"):
+            bad = orig_run(["oktt", "update", bad_opt], env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("不支持参数", bad.stderr)
 
     def test_windows_powershell_installer_and_hardlink_copy_fallbacks(self):
         spec = next(s for s in cli_tools.CLI_SPECS if s.key == "claude")
